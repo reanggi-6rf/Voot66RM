@@ -16,9 +16,13 @@ import com.example.engine.report.ReportExporter
 import com.example.engine.report.ReportFormat
 import com.example.engine.security.AppSecurityAnalyzer
 import com.example.engine.security.DeviceSecurityAuditor
+import com.example.engine.security.LocalNetworkScanner
 import com.example.engine.security.PortCheckerEngine
+import com.example.engine.security.WhoisLookupEngine
+import com.example.engine.security.WifiSecurityEngine
 import com.example.engine.server.MiniHttpServer
 import com.example.engine.tools.MathAndCryptoEngine
+import androidx.compose.ui.test.assertIsNotEnabled
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.last
@@ -26,6 +30,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import java.io.ByteArrayInputStream
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -61,10 +66,62 @@ class ToolkitEnginesTest {
 
         ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
             val openPort = server.localPort
-            val result = engine.scanPorts("127.0.0.1", listOf(openPort), 500).last()
+            val result = engine.scanPorts("127.0.0.1", listOf(openPort, 65530), 400).last()
             assertTrue(result.isFinished)
             assertTrue(result.openPorts.any { it.port == openPort && it.isOpen })
+            assertEquals(2, result.allResults.size)
+            assertTrue(result.allResults.any { it.port == 65530 && !it.isOpen })
         }
+    }
+
+    @Test
+    fun `subnet math, wifi channel and capabilities classification work accurately`() {
+        assertEquals("192.168.1.0", LocalNetworkScanner.computeNetworkAddress("192.168.1.42", 24))
+        val hosts24 = LocalNetworkScanner.computeSubnetHosts("192.168.1.42", 24)
+        assertEquals(254, hosts24.size)
+        assertEquals("192.168.1.1", hosts24.first())
+        assertEquals("192.168.1.254", hosts24.last())
+
+        val hosts30 = LocalNetworkScanner.computeSubnetHosts("10.0.0.5", 30)
+        assertEquals(listOf("10.0.0.5", "10.0.0.6"), hosts30)
+
+        assertEquals(1, WifiSecurityEngine.frequencyToChannel(2412))
+        assertEquals(6, WifiSecurityEngine.frequencyToChannel(2437))
+        assertEquals(36, WifiSecurityEngine.frequencyToChannel(5180))
+        assertTrue(WifiSecurityEngine.classifyCapabilities("[ESS]").second)
+        assertTrue(WifiSecurityEngine.classifyCapabilities("[WEP][ESS]").second)
+        assertFalse(WifiSecurityEngine.classifyCapabilities("[WPA2-PSK-CCMP][ESS]").second)
+        assertFalse(WifiSecurityEngine.classifyCapabilities("[WPA3-SAE][ESS]").second)
+    }
+
+    @Test
+    fun `streaming file hash, password entropy, and RDAP parser produce real results`() {
+        val stream = ByteArrayInputStream("abc".toByteArray(Charsets.UTF_8))
+        val fileHash = MathAndCryptoEngine.computeStreamHashes(stream)
+        assertEquals(3L, fileHash.bytesProcessed)
+        assertEquals("900150983cd24fb0d6963f7d28e17f72", fileHash.md5)
+        assertEquals("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", fileHash.sha256)
+
+        val weak = MathAndCryptoEngine.analyzePasswordStrength("123456")
+        val strong = MathAndCryptoEngine.analyzePasswordStrength("X9!kL#2pQ7@mR4&zW8")
+        assertTrue(strong.poolEntropyBits > weak.poolEntropyBits)
+        assertTrue(strong.scorePercent > weak.scorePercent)
+
+        val sampleRdap = """
+            {
+              "handle": "DOMAIN-1",
+              "ldhName": "example.com",
+              "status": ["client transfer prohibited"],
+              "events": [{"eventAction": "registration", "eventDate": "1995-08-14T04:00:00Z"}],
+              "nameservers": [{"ldhName": "a.iana-servers.net"}],
+              "entities": [{"roles": ["registrar"], "vcardArray": ["vcard", [["fn", {}, "text", "Example Registrar"]]]}]
+            }
+        """.trimIndent()
+        val parsed = WhoisLookupEngine.parseRdapJson("example.com", "DOMAIN", "https://rdap.org/domain/example.com", 120, sampleRdap)
+        assertEquals("example.com", parsed.name)
+        assertEquals("Example Registrar", parsed.registrar)
+        assertTrue(parsed.nameservers.contains("a.iana-servers.net"))
+        assertEquals("1995-08-14T04:00:00Z", parsed.events["registration"])
     }
 
     @Test
@@ -201,10 +258,12 @@ class ToolkitEnginesTest {
         )
         val md = exporter.buildCombinedReport(records, ReportFormat.MARKDOWN, "Lab check")
         assertTrue(md.contains("HACKER TOOLKIT"))
+        assertTrue(md.contains("Ringkasan Eksekutif"))
         assertTrue(md.contains("Lab check"))
 
         val json = exporter.buildCombinedReport(records, ReportFormat.JSON, "Lab check")
         assertTrue(json.contains("\"scanType\": \"Device Audit\""))
+        assertTrue(json.contains("\"executiveSummary\""))
     }
 
     @Test
@@ -215,7 +274,7 @@ class ToolkitEnginesTest {
     }
 
     @Test
-    fun `navigation across all 5 primary tabs renders cleanly`() {
+    fun `navigation across all 5 primary tabs renders cleanly and consent gates active scans`() {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("nav_dashboard").assertIsDisplayed()
 
@@ -228,6 +287,15 @@ class ToolkitEnginesTest {
         composeRule.onNodeWithTag("security_tab_ports").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("port_host_input").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("port_scan_start_button").performScrollTo().assertIsNotEnabled()
+
+        composeRule.onNodeWithTag("security_tab_lan").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("lan_scan_start_button").performScrollTo().assertIsNotEnabled()
+
+        composeRule.onNodeWithTag("security_tab_hash_pw").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("hash_pick_file_button").performScrollTo().assertIsDisplayed()
 
         composeRule.onNodeWithTag("nav_minipc").performClick()
         composeRule.waitForIdle()

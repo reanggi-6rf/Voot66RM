@@ -5,6 +5,7 @@ import android.app.KeyguardManager
 import android.app.admin.DevicePolicyManager
 import android.content.Context
 import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Environment
 import android.os.StatFs
@@ -27,6 +28,11 @@ data class SecurityCheckItem(
 
 enum class CheckStatus { PASS, WARN, FAIL, INFO }
 
+data class RootDetectionResult(
+    val isRootIndicated: Boolean,
+    val indicators: List<String>
+)
+
 data class DeviceAuditResult(
     val manufacturer: String,
     val model: String,
@@ -44,23 +50,28 @@ data class DeviceAuditResult(
     val buildFingerprint: String,
     val buildTags: String,
     val selinuxStatus: String,
+    val verifiedBootState: String,
+    val rootDetected: Boolean,
+    val rootIndicators: List<String>,
     val checks: List<SecurityCheckItem>,
     val securityScore: Int,
     val timestamp: Long = System.currentTimeMillis()
 ) {
     fun toMarkdownReport(): String = buildString {
-        appendLine("## Device Security Audit")
-        appendLine("- **Device**: $manufacturer $model ($brand)")
+        appendLine("## Audit Keamanan Perangkat (Device Audit)")
+        appendLine("- **Perangkat**: $manufacturer $model ($brand)")
         appendLine("- **Android**: $androidVersion (API $sdkInt)")
         appendLine("- **Security Patch**: $securityPatch")
         appendLine("- **Kernel**: $kernelVersion")
-        appendLine("- **Architecture**: $architecture ($cpuCores cores)")
-        appendLine("- **RAM**: ${availableRamMb}MB free / ${totalRamMb}MB total")
-        appendLine("- **Storage**: ${"%.2f".format(Locale.US, freeStorageGb)}GB free / ${"%.2f".format(Locale.US, totalStorageGb)}GB total")
+        appendLine("- **Arsitektur**: $architecture ($cpuCores core)")
+        appendLine("- **RAM**: ${availableRamMb}MB bebas / ${totalRamMb}MB total")
+        appendLine("- **Penyimpanan**: ${"%.2f".format(Locale.US, freeStorageGb)}GB bebas / ${"%.2f".format(Locale.US, totalStorageGb)}GB total")
         appendLine("- **SELinux**: $selinuxStatus")
-        appendLine("- **Security Score**: $securityScore / 100")
+        appendLine("- **Verified Boot**: $verifiedBootState")
+        appendLine("- **Indikasi Root**: ${if (rootDetected) "TERDETEKSI (${rootIndicators.joinToString(", ")})" else "Tidak terdeteksi"}")
+        appendLine("- **Skor Keamanan**: $securityScore / 100")
         appendLine()
-        appendLine("### Security Checks")
+        appendLine("### Hasil Pemeriksaan")
         checks.forEach {
             appendLine("- **[${it.status.name}] ${it.title}**: ${it.value} — ${it.detail}")
         }
@@ -73,7 +84,7 @@ class DeviceSecurityAuditor(
 ) {
     suspend fun runAudit(): DeviceAuditResult = withContext(Dispatchers.IO) {
         val uname = runCatching { Os.uname() }.getOrNull()
-        val kernel = if (uname != null) "${uname.sysname} ${uname.release} (${uname.machine})" else "Unavailable"
+        val kernel = if (uname != null) "${uname.sysname} ${uname.release} (${uname.machine})" else "Tidak tersedia"
 
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
         val memInfo = ActivityManager.MemoryInfo()
@@ -85,10 +96,11 @@ class DeviceSecurityAuditor(
         val totalStorageGb = (statFs.blockCountLong * statFs.blockSizeLong) / (1024.0 * 1024.0 * 1024.0)
         val freeStorageGb = (statFs.availableBlocksLong * statFs.blockSizeLong) / (1024.0 * 1024.0 * 1024.0)
 
-        val securityPatch = Build.VERSION.SECURITY_PATCH ?: "Unknown"
-        val buildTags = Build.TAGS ?: "Unknown"
-        val buildType = Build.TYPE ?: "Unknown"
+        val securityPatch = Build.VERSION.SECURITY_PATCH ?: "Tidak diketahui"
+        val buildTags = Build.TAGS ?: "Tidak diketahui"
+        val buildType = Build.TYPE ?: "Tidak diketahui"
         val selinux = readSeLinuxStatus()
+        val verifiedBoot = readSystemProperty("ro.boot.verifiedbootstate").ifBlank { "Dibatasi OS" }
 
         val keyguard = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
         val isDeviceSecure = keyguard?.isDeviceSecure == true
@@ -106,60 +118,54 @@ class DeviceSecurityAuditor(
             Settings.Global.getInt(context.contentResolver, Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 0) == 1
         }.getOrDefault(false)
 
-        val isAppDebuggable = (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        val hasStrongBox = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            context.packageManager.hasSystemFeature(PackageManager.FEATURE_STRONGBOX_KEYSTORE)
+        } else false
+        val hasFingerprint = context.packageManager.hasSystemFeature(PackageManager.FEATURE_FINGERPRINT)
 
+        val isAppDebuggable = (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        val rootCheck = detectRootIndicators()
         val patchStatus = evaluatePatchFreshness(securityPatch)
 
         val checks = mutableListOf<SecurityCheckItem>()
         checks += SecurityCheckItem(
-            title = "Screen Lock & Biometric Guard",
-            value = if (isDeviceSecure) "Enabled" else "Not Set",
+            title = "Kunci Layar Aman",
+            value = if (isDeviceSecure) "Aktif (PIN/Pola/Sandi/Biometrik)" else "Belum Diatur",
             status = if (isDeviceSecure) CheckStatus.PASS else CheckStatus.FAIL,
-            detail = if (isDeviceSecure) "Device requires PIN, pattern, password, or biometric unlock."
-            else "No secure lock screen detected; physical access exposes device data."
+            detail = if (isDeviceSecure) "Perangkat dilindungi autentikasi layar kunci."
+            else "Belum ada kunci layar aman; akses fisik dapat langsung membuka data."
         )
         checks += SecurityCheckItem(
-            title = "Storage Encryption",
+            title = "Enkripsi Penyimpanan",
             value = when (encryptionStatus) {
-                DevicePolicyManager.ENCRYPTION_STATUS_ACTIVE -> "Active (FDE/FBE)"
-                DevicePolicyManager.ENCRYPTION_STATUS_ACTIVE_PER_USER -> "Active (File-Based)"
-                DevicePolicyManager.ENCRYPTION_STATUS_INACTIVE -> "Inactive"
-                else -> "Status Code $encryptionStatus"
+                DevicePolicyManager.ENCRYPTION_STATUS_ACTIVE -> "Aktif (FDE/FBE)"
+                DevicePolicyManager.ENCRYPTION_STATUS_ACTIVE_PER_USER -> "Aktif (File-Based / FBE)"
+                DevicePolicyManager.ENCRYPTION_STATUS_INACTIVE -> "Tidak Aktif"
+                else -> "Kode Status $encryptionStatus"
             },
             status = if (isEncrypted) CheckStatus.PASS else CheckStatus.WARN,
-            detail = if (isEncrypted) "User data partition is hardware/OS encrypted at rest."
-            else "Encryption status could not be confirmed active."
+            detail = if (isEncrypted) "Partisi data pengguna dienkripsi oleh OS/perangkat keras."
+            else "Status enkripsi belum dapat dipastikan aktif."
         )
         checks += SecurityCheckItem(
-            title = "Android Security Patch",
-            value = securityPatch,
-            status = patchStatus,
-            detail = when (patchStatus) {
-                CheckStatus.PASS -> "Security patch level is recent."
-                CheckStatus.WARN -> "Security patch may be older than 6 months; check system updates."
-                else -> "Unable to parse security patch date."
+            title = "Deteksi Indikasi Root (Pasif)",
+            value = if (rootCheck.isRootIndicated) "Terdeteksi (${rootCheck.indicators.size} indikator)" else "Tidak Terdeteksi",
+            status = if (rootCheck.isRootIndicated) CheckStatus.WARN else CheckStatus.PASS,
+            detail = if (rootCheck.isRootIndicated) {
+                "Indikator: ${rootCheck.indicators.joinToString("; ")}. Pemeriksaan dilakukan pasif tanpa eskalasi hak akses."
+            } else {
+                "Tidak ditemukan binary 'su', test-keys, atau paket root umum yang terlihat dari sandbox aplikasi."
             }
         )
         checks += SecurityCheckItem(
-            title = "Build Integrity & Signing",
-            value = "$buildType / $buildTags",
-            status = if (buildTags.contains("release-keys") && buildType == "user") CheckStatus.PASS else CheckStatus.WARN,
-            detail = if (buildTags.contains("release-keys")) "Official release-keys build signature."
-            else "Non-release build tags ($buildTags) detected (common on emulators/custom ROMs)."
-        )
-        checks += SecurityCheckItem(
-            title = "USB Debugging (ADB)",
-            value = if (adbEnabled) "Enabled" else "Disabled",
-            status = if (adbEnabled) CheckStatus.WARN else CheckStatus.PASS,
-            detail = if (adbEnabled) "ADB is active; keep disabled when not actively debugging."
-            else "ADB interface is disabled."
-        )
-        checks += SecurityCheckItem(
-            title = "Developer Options",
-            value = if (devOptionsEnabled) "Enabled" else "Disabled",
-            status = if (devOptionsEnabled) CheckStatus.INFO else CheckStatus.PASS,
-            detail = if (devOptionsEnabled) "Developer options menu is active on this device."
-            else "Developer options menu is turned off."
+            title = "Patch Keamanan Android",
+            value = securityPatch,
+            status = patchStatus,
+            detail = when (patchStatus) {
+                CheckStatus.PASS -> "Tingkat patch keamanan tergolong mutakhir (<= 6 bulan)."
+                CheckStatus.WARN -> "Patch keamanan lebih dari 6 bulan; disarankan cek pembaruan sistem."
+                else -> "Tanggal patch keamanan tidak dapat diurai."
+            }
         )
         checks += SecurityCheckItem(
             title = "SELinux Enforcement",
@@ -169,13 +175,55 @@ class DeviceSecurityAuditor(
                 selinux.equals("Permissive", ignoreCase = true) -> CheckStatus.FAIL
                 else -> CheckStatus.INFO
             },
-            detail = "Mandatory Access Control policy state reported by kernel/system."
+            detail = "Status Mandatory Access Control (MAC) kernel. Pada Android non-root akses baca langsung bisa dibatasi."
         )
         checks += SecurityCheckItem(
-            title = "Toolkit Binary Flags",
+            title = "Verified Boot State",
+            value = verifiedBoot,
+            status = when (verifiedBoot.lowercase(Locale.US)) {
+                "green" -> CheckStatus.PASS
+                "yellow" -> CheckStatus.WARN
+                "orange", "red" -> CheckStatus.FAIL
+                else -> CheckStatus.INFO
+            },
+            detail = "Status verifikasi integritas bootloader ('green' = terkunci & resmi)."
+        )
+        checks += SecurityCheckItem(
+            title = "Integritas Build & Signature",
+            value = "$buildType / $buildTags",
+            status = if (buildTags.contains("release-keys") && buildType == "user") CheckStatus.PASS else CheckStatus.WARN,
+            detail = if (buildTags.contains("release-keys")) "Tanda tangan build resmi (release-keys)."
+            else "Build non-rilis ($buildTags) terdeteksi (umum pada emulator/custom ROM)."
+        )
+        checks += SecurityCheckItem(
+            title = "USB Debugging (ADB)",
+            value = if (adbEnabled) "Aktif" else "Nonaktif",
+            status = if (adbEnabled) CheckStatus.WARN else CheckStatus.PASS,
+            detail = if (adbEnabled) "ADB aktif; matikan kembali bila sedang tidak melakukan debugging."
+            else "Antarmuka ADB nonaktif."
+        )
+        checks += SecurityCheckItem(
+            title = "Opsi Pengembang",
+            value = if (devOptionsEnabled) "Aktif" else "Nonaktif",
+            status = if (devOptionsEnabled) CheckStatus.INFO else CheckStatus.PASS,
+            detail = if (devOptionsEnabled) "Menu opsi pengembang aktif di perangkat ini."
+            else "Menu opsi pengembang nonaktif."
+        )
+        checks += SecurityCheckItem(
+            title = "Keamanan Perangkat Keras",
+            value = buildString {
+                append(if (hasStrongBox) "StrongBox: Ada" else "StrongBox: Tidak")
+                append(" | ")
+                append(if (hasFingerprint) "Biometrik: Ada" else "Biometrik: Tidak")
+            },
+            status = if (hasStrongBox || hasFingerprint) CheckStatus.PASS else CheckStatus.INFO,
+            detail = "Fitur chip keamanan keystore keras dan sensor biometrik."
+        )
+        checks += SecurityCheckItem(
+            title = "Flag Build Aplikasi Ini",
             value = if (isAppDebuggable) "Debug Build" else "Release Build",
             status = CheckStatus.INFO,
-            detail = "Indicates whether this APK was compiled with android:debuggable=true."
+            detail = "Menunjukkan apakah APK Hacker Toolkit ini dikompilasi dengan mode debuggable."
         )
 
         var score = 100
@@ -188,7 +236,7 @@ class DeviceSecurityAuditor(
         }
         score = score.coerceIn(0, 100)
 
-        repository.logInfo("DeviceAudit", "Completed device audit: score=$score, SDK=${Build.VERSION.SDK_INT}")
+        repository.logInfo("DeviceAudit", "Completed device audit: score=$score, root=${rootCheck.isRootIndicated}, SDK=${Build.VERSION.SDK_INT}")
 
         DeviceAuditResult(
             manufacturer = Build.MANUFACTURER.replaceFirstChar { it.uppercase() },
@@ -207,9 +255,86 @@ class DeviceSecurityAuditor(
             buildFingerprint = Build.FINGERPRINT,
             buildTags = buildTags,
             selinuxStatus = selinux,
+            verifiedBootState = verifiedBoot,
+            rootDetected = rootCheck.isRootIndicated,
+            rootIndicators = rootCheck.indicators,
             checks = checks,
             securityScore = score
         )
+    }
+
+    private fun detectRootIndicators(): RootDetectionResult {
+        val indicators = mutableListOf<String>()
+
+        if (Build.TAGS?.contains("test-keys") == true) {
+            indicators += "Build TAGS mengandung test-keys"
+        }
+
+        val suPaths = listOf(
+            "/system/app/Superuser.apk",
+            "/sbin/su",
+            "/system/bin/su",
+            "/system/xbin/su",
+            "/data/local/xbin/su",
+            "/data/local/bin/su",
+            "/system/sd/xbin/su",
+            "/system/bin/failsafe/su",
+            "/data/local/su",
+            "/su/bin/su",
+            "/system/xbin/daemonsu"
+        )
+        suPaths.forEach { path ->
+            if (runCatching { File(path).exists() }.getOrDefault(false)) {
+                indicators += "File ditemukan: $path"
+            }
+        }
+
+        val magiskPaths = listOf("/sbin/.magisk", "/data/adb/magisk", "/data/adb/ksu")
+        magiskPaths.forEach { path ->
+            if (runCatching { File(path).exists() }.getOrDefault(false)) {
+                indicators += "Jejak root manager: $path"
+            }
+        }
+
+        val rootPackages = listOf(
+            "com.topjohnwu.magisk",
+            "eu.chainfire.supersu",
+            "com.koushikdutta.superuser",
+            "com.noshufou.android.su",
+            "me.weishu.kernelsu"
+        )
+        val pm = context.packageManager
+        rootPackages.forEach { pkg ->
+            val exists = runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    pm.getPackageInfo(pkg, PackageManager.PackageInfoFlags.of(0))
+                } else {
+                    @Suppress("DEPRECATION")
+                    pm.getPackageInfo(pkg, 0)
+                }
+                true
+            }.getOrDefault(false)
+            if (exists) indicators += "Paket root terpasang: $pkg"
+        }
+
+        val sysWritable = runCatching { File("/system").canWrite() }.getOrDefault(false)
+        if (sysWritable) indicators += "Partisi /system dapat ditulis (rw)"
+
+        return RootDetectionResult(
+            isRootIndicated = indicators.isNotEmpty(),
+            indicators = indicators.distinct()
+        )
+    }
+
+    private fun readSystemProperty(prop: String): String {
+        return runCatching {
+            val proc = ProcessBuilder("/system/bin/getprop", prop)
+                .redirectErrorStream(true)
+                .start()
+            val out = proc.inputStream.bufferedReader().readText().trim()
+            proc.waitFor()
+            out
+        }.getOrDefault("")
     }
 
     private fun readSeLinuxStatus(): String {
@@ -230,8 +355,8 @@ class DeviceSecurityAuditor(
                 .start()
             val out = proc.inputStream.bufferedReader().readText().trim()
             proc.waitFor()
-            out.ifBlank { "Sandboxed (API Restricted)" }
-        }.getOrDefault("Sandboxed (SELinux Isolates Apps)")
+            out.ifBlank { "Sandboxed (dibatasi Android non-root)" }
+        }.getOrDefault("Sandboxed (SELinux aktif & membatasi akses)")
     }
 
     private fun evaluatePatchFreshness(patch: String): CheckStatus {

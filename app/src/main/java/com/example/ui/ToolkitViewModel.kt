@@ -32,11 +32,16 @@ import com.example.engine.security.PingResult
 import com.example.engine.security.PortCheckerEngine
 import com.example.engine.security.PortScanProgress
 import com.example.engine.security.UrlSecurityResult
+import com.example.engine.security.WhoisResult
 import com.example.engine.security.WifiDiagnosticsResult
 import com.example.engine.server.MiniServerState
 import com.example.engine.server.SocketChatState
 import com.example.engine.termux.TermuxLaunchResult
+import com.example.engine.tools.FileHashResult
+import com.example.engine.tools.MathAndCryptoEngine
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -57,7 +62,8 @@ enum class SecurityToolTab(val label: String) {
     URL("URL/TLS"),
     WIFI("Wi-Fi"),
     APPS("Apps"),
-    LAN("LAN Scan")
+    LAN("LAN Scan"),
+    HASH_PW("Hash/PW")
 }
 
 enum class WorkspaceTab(val label: String) {
@@ -177,6 +183,16 @@ class ToolkitViewModel(val container: AppContainer) : ViewModel() {
     private val _lanProgress = MutableStateFlow<LanScanProgress?>(null)
     val lanProgress: StateFlow<LanScanProgress?> = _lanProgress.asStateFlow()
     private var lanScanJob: Job? = null
+
+    private val _whoisResult = MutableStateFlow<WhoisResult?>(null)
+    val whoisResult: StateFlow<WhoisResult?> = _whoisResult.asStateFlow()
+    private val _isWhoisLoading = MutableStateFlow(false)
+    val isWhoisLoading: StateFlow<Boolean> = _isWhoisLoading.asStateFlow()
+
+    private val _fileHashResult = MutableStateFlow<Pair<String, FileHashResult>?>(null)
+    val fileHashResult: StateFlow<Pair<String, FileHashResult>?> = _fileHashResult.asStateFlow()
+    private val _isHashingFile = MutableStateFlow(false)
+    val isHashingFile: StateFlow<Boolean> = _isHashingFile.asStateFlow()
 
     // NetLab States
     private val _pingResult = MutableStateFlow<PingResult?>(null)
@@ -395,20 +411,21 @@ class ToolkitViewModel(val container: AppContainer) : ViewModel() {
     }
 
     // --- DNS Lookup ---
-    fun runDnsLookup(domain: String, recordTypes: List<String>) {
+    fun runDnsLookup(domain: String, recordTypes: List<String>, dnsServerOverride: String? = null) {
         viewModelScope.launch {
             _isDnsLoading.value = true
+            val resolver = dnsServerOverride ?: settings.value.dnsServer
             val res = container.networkEngine.lookupDns(
                 rawDomain = domain,
                 recordTypes = recordTypes,
-                dnsServer = settings.value.dnsServer
+                dnsServer = resolver
             )
             _dnsResult.value = res
             if (settings.value.autoSaveScans && res.error == null) {
                 container.repository.saveScanRecord(
                     scanType = "DNS Lookup",
                     target = res.domain,
-                    summary = "${res.systemResolvedIps.size} system IPs, ${res.dohRecords.size} DoH records",
+                    summary = "${res.systemResolvedIps.size} IP sistem, ${res.dohRecords.size} record DoH",
                     severity = "INFO",
                     rawReportMarkdown = res.toMarkdownReport(),
                     durationMs = res.latencyMs
@@ -417,6 +434,65 @@ class ToolkitViewModel(val container: AppContainer) : ViewModel() {
             _isDnsLoading.value = false
         }
     }
+
+    // --- WHOIS / RDAP Lookup ---
+    fun runWhoisLookup(target: String) {
+        viewModelScope.launch {
+            _isWhoisLoading.value = true
+            val res = container.whoisEngine.lookup(target)
+            _whoisResult.value = res
+            if (settings.value.autoSaveScans && res.error == null) {
+                container.repository.saveScanRecord(
+                    scanType = "WHOIS / RDAP",
+                    target = res.query,
+                    summary = listOf(res.name, res.registrar, res.country).filter { it.isNotBlank() }.joinToString(" • ").ifBlank { res.queryType },
+                    severity = "INFO",
+                    rawReportMarkdown = res.toMarkdownReport(),
+                    durationMs = res.latencyMs
+                )
+            }
+            _isWhoisLoading.value = false
+        }
+    }
+
+    // --- File Hash (Streaming MD5 / SHA-1 / SHA-256) ---
+    fun hashFileFromUri(context: android.content.Context, uri: Uri, displayName: String) {
+        viewModelScope.launch {
+            _isHashingFile.value = true
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val stream = context.contentResolver.openInputStream(uri)
+                        ?: error("Tidak dapat membuka file yang dipilih")
+                    MathAndCryptoEngine.computeStreamHashes(stream)
+                }
+            }
+            result.onSuccess { hashRes ->
+                _fileHashResult.value = displayName to hashRes
+                if (settings.value.autoSaveScans) {
+                    container.repository.saveScanRecord(
+                        scanType = "File Hash Audit",
+                        target = displayName,
+                        summary = "SHA-256: ${hashRes.sha256.take(16)}... (${hashRes.bytesProcessed} bytes)",
+                        severity = "INFO",
+                        rawReportMarkdown = buildString {
+                            appendLine("## Verifikasi Hash File: $displayName")
+                            appendLine("- **Ukuran**: ${hashRes.bytesProcessed} bytes")
+                            appendLine("- **MD5**: `${hashRes.md5}`")
+                            appendLine("- **SHA-1**: `${hashRes.sha1}`")
+                            appendLine("- **SHA-256**: `${hashRes.sha256}`")
+                        },
+                        durationMs = 0
+                    )
+                }
+                emitToast("Hash selesai: $displayName")
+            }.onFailure { err ->
+                emitToast("Gagal menghitung hash: ${err.message}")
+            }
+            _isHashingFile.value = false
+        }
+    }
+
+    fun detectCurrentSubnet() = container.lanScanner.detectActiveSubnet()
 
     // --- Port Checker ---
     fun startPortScan(host: String, portSpec: String) {
@@ -447,7 +523,7 @@ class ToolkitViewModel(val container: AppContainer) : ViewModel() {
     fun stopPortScan() {
         portScanJob?.cancel()
         portScanJob = null
-        _portProgress.value = _portProgress.value?.copy(isFinished = true)
+        _portProgress.value = _portProgress.value?.copy(isFinished = true, wasCancelled = true)
     }
 
     // --- URL Security Checker ---
@@ -588,7 +664,7 @@ class ToolkitViewModel(val container: AppContainer) : ViewModel() {
     fun stopLanScan() {
         lanScanJob?.cancel()
         lanScanJob = null
-        _lanProgress.value = _lanProgress.value?.copy(isFinished = true)
+        _lanProgress.value = _lanProgress.value?.copy(isFinished = true, wasCancelled = true)
     }
 
     // --- Git Clone (JGit) ---

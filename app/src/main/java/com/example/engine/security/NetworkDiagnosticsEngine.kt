@@ -177,7 +177,7 @@ class NetworkDiagnosticsEngine(
 
     suspend fun lookupDns(
         rawDomain: String,
-        recordTypes: List<String> = listOf("A", "AAAA", "MX", "TXT", "NS", "CNAME"),
+        recordTypes: List<String> = listOf("A", "AAAA", "MX", "TXT", "CNAME", "NS"),
         dnsServer: String = "1.1.1.1"
     ): DnsLookupResult = withContext(Dispatchers.IO) {
         val domain = rawDomain.trim()
@@ -194,7 +194,7 @@ class NetworkDiagnosticsEngine(
                 canonicalHostname = "",
                 dohRecords = emptyList(),
                 latencyMs = 0,
-                error = "Domain or hostname cannot be empty."
+                error = "Domain atau hostname tidak boleh kosong."
             )
         }
 
@@ -219,10 +219,11 @@ class NetworkDiagnosticsEngine(
         } else {
             "https://cloudflare-dns.com/dns-query"
         }
+        val encodedDomain = java.net.URLEncoder.encode(domain, "UTF-8")
 
         recordTypes.forEach { type ->
             runCatching {
-                val url = "$dohBase?name=$domain&type=$type"
+                val url = "$dohBase?name=$encodedDomain&type=$type"
                 val req = Request.Builder()
                     .url(url)
                     .header("Accept", "application/dns-json")
@@ -231,6 +232,9 @@ class NetworkDiagnosticsEngine(
                     if (resp.isSuccessful) {
                         val body = resp.body?.string().orEmpty()
                         val json = JSONObject(body)
+                        val status = json.optInt("Status", 0)
+                        if (status == 3 && dohErr == null) dohErr = "NXDOMAIN (domain tidak ditemukan)"
+                        else if (status == 2 && dohErr == null) dohErr = "SERVFAIL dari server DoH"
                         val answers = json.optJSONArray("Answer")
                         if (answers != null) {
                             for (i in 0 until answers.length()) {

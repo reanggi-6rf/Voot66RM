@@ -11,6 +11,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Http
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Lan
@@ -31,9 +32,11 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ui.SecurityToolTab
 import com.example.ui.ToolkitViewModel
+import com.example.ui.components.LegalAuditBanner
 import com.example.ui.screens.security.AppSecurityPanel
 import com.example.ui.screens.security.DeviceAuditPanel
 import com.example.ui.screens.security.DnsLookupPanel
+import com.example.ui.screens.security.HashPasswordPanel
 import com.example.ui.screens.security.LanScannerPanel
 import com.example.ui.screens.security.NetLabPanel
 import com.example.ui.screens.security.NetworkInfoPanel
@@ -46,11 +49,14 @@ fun SecurityHubScreen(viewModel: ToolkitViewModel) {
     val selectedTab by viewModel.selectedSecurityTab.collectAsStateWithLifecycle()
 
     Column(modifier = Modifier.fillMaxSize()) {
+        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+            LegalAuditBanner()
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+                .padding(horizontal = 16.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             SecurityToolTab.entries.forEach { tab ->
@@ -64,6 +70,7 @@ fun SecurityHubScreen(viewModel: ToolkitViewModel) {
                     SecurityToolTab.WIFI -> Icons.Rounded.Wifi
                     SecurityToolTab.APPS -> Icons.Rounded.Apps
                     SecurityToolTab.LAN -> Icons.Rounded.Radar
+                    SecurityToolTab.HASH_PW -> Icons.Rounded.Fingerprint
                 }
                 FilterChip(
                     selected = selectedTab == tab,
@@ -90,6 +97,7 @@ fun SecurityHubScreen(viewModel: ToolkitViewModel) {
             SecurityToolTab.WIFI -> WifiInfoPanel(viewModel)
             SecurityToolTab.APPS -> AppSecurityPanel(viewModel)
             SecurityToolTab.LAN -> LanScannerPanel(viewModel)
+            SecurityToolTab.HASH_PW -> HashPasswordPanel(viewModel)
         }
     }
 }

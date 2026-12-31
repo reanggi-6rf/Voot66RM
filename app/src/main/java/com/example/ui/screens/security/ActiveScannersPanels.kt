@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -66,9 +67,8 @@ fun PortCheckerPanel(viewModel: ToolkitViewModel) {
 
     var hostInput by remember { mutableStateOf("127.0.0.1") }
     var portSpec by remember { mutableStateOf("common") }
-    var authorized by remember(settings.authorizationConfirmedDefault) {
-        mutableStateOf(settings.authorizationConfirmedDefault)
-    }
+    var authorized by remember { mutableStateOf(false) }
+    var filterMode by remember { mutableStateOf("ALL") } // ALL, OPEN, CLOSED
 
     val isScanning = progress != null && progress?.isFinished == false
 
@@ -80,21 +80,21 @@ fun PortCheckerPanel(viewModel: ToolkitViewModel) {
         item {
             CyberCard {
                 CyberSectionHeader(
-                    title = "Authorized TCP Port Checker",
-                    subtitle = "Real TCP socket handshake & passive service banner detection",
+                    title = "Port Checker TCP (Socket Asli)",
+                    subtitle = "Cek port terbuka/tertutup/filtered & banner layanan pasif (timeout ${settings.portTimeoutMs}ms)",
                     icon = Icons.Rounded.Hub
                 )
                 Spacer(Modifier.height(10.dp))
                 AuthorizationConsentCard(
                     checked = authorized,
                     onCheckedChange = { authorized = it },
-                    scopeText = "I own this host/IP or have explicit authorization to test its TCP ports."
+                    scopeText = "Ini jaringan/perangkat milik saya sendiri (atau saya memiliki izin tertulis untuk memeriksa port host ini)."
                 )
                 Spacer(Modifier.height(10.dp))
                 OutlinedTextField(
                     value = hostInput,
                     onValueChange = { hostInput = it },
-                    label = { Text("Authorized Host / IP") },
+                    label = { Text("Host / IP Target") },
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
@@ -105,7 +105,7 @@ fun PortCheckerPanel(viewModel: ToolkitViewModel) {
                 OutlinedTextField(
                     value = portSpec,
                     onValueChange = { portSpec = it },
-                    label = { Text("Ports (common, 22,80,443, or 8000-8090)") },
+                    label = { Text("Port (common, 22,80,443, atau 8000-8090)") },
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
@@ -114,7 +114,7 @@ fun PortCheckerPanel(viewModel: ToolkitViewModel) {
                 )
                 Spacer(Modifier.height(8.dp))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    AssistChip(onClick = { portSpec = "common" }, label = { Text("Common (26)") })
+                    AssistChip(onClick = { portSpec = "common" }, label = { Text("Umum (26)") })
                     AssistChip(onClick = { portSpec = "80,443,8080,8443" }, label = { Text("Web") })
                     AssistChip(onClick = { portSpec = "22,3306,5432,6379" }, label = { Text("SSH/DB") })
                     AssistChip(onClick = { hostInput = "127.0.0.1" }, label = { Text("Localhost") })
@@ -123,11 +123,13 @@ fun PortCheckerPanel(viewModel: ToolkitViewModel) {
                 if (isScanning) {
                     OutlinedButton(
                         onClick = { viewModel.stopPortScan() },
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("port_scan_stop_button")
                     ) {
                         Icon(Icons.Rounded.Stop, contentDescription = null)
                         Spacer(Modifier.width(6.dp))
-                        Text("Stop Scan")
+                        Text("Hentikan Scan")
                     }
                 } else {
                     Button(
@@ -139,7 +141,7 @@ fun PortCheckerPanel(viewModel: ToolkitViewModel) {
                     ) {
                         Icon(Icons.Rounded.PlayArrow, contentDescription = null)
                         Spacer(Modifier.width(6.dp))
-                        Text("Start Authorized Port Check")
+                        Text(if (authorized) "Mulai Cek Port" else "Centang Izin Terlebih Dahulu")
                     }
                 }
             }
@@ -153,10 +155,11 @@ fun PortCheckerPanel(viewModel: ToolkitViewModel) {
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text("${p.targetHost} (${p.resolvedIp})", style = MaterialTheme.typography.titleMedium)
                             Text(
-                                "${p.scannedCount} / ${p.totalCount} ports • ${p.durationMs}ms",
+                                "${p.scannedCount}/${p.totalCount} port • ${p.openPorts.size} terbuka, ${p.closedCount} tertutup • ${p.durationMs}ms" +
+                                    if (p.wasCancelled) " (dihentikan)" else "",
                                 style = MaterialTheme.typography.bodySmall
                             )
                         }
@@ -176,10 +179,36 @@ fun PortCheckerPanel(viewModel: ToolkitViewModel) {
                         Spacer(Modifier.height(6.dp))
                         Text(p.error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                     }
+                    if (p.allResults.isNotEmpty()) {
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            FilterChip(
+                                selected = filterMode == "ALL",
+                                onClick = { filterMode = "ALL" },
+                                label = { Text("Semua (${p.allResults.size})") }
+                            )
+                            FilterChip(
+                                selected = filterMode == "OPEN",
+                                onClick = { filterMode = "OPEN" },
+                                label = { Text("Terbuka (${p.openPorts.size})") }
+                            )
+                            FilterChip(
+                                selected = filterMode == "CLOSED",
+                                onClick = { filterMode = "CLOSED" },
+                                label = { Text("Tertutup (${p.closedCount})") }
+                            )
+                        }
+                    }
                 }
             }
 
-            items(p.openPorts) { port ->
+            val shown = when (filterMode) {
+                "OPEN" -> p.allResults.filter { it.isOpen }
+                "CLOSED" -> p.allResults.filter { !it.isOpen }
+                else -> p.allResults
+            }
+
+            items(shown, key = { it.port }) { port ->
                 CyberCard {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -190,7 +219,10 @@ fun PortCheckerPanel(viewModel: ToolkitViewModel) {
                             text = "${port.port}/tcp • ${port.serviceName}",
                             style = MaterialTheme.typography.titleSmall.copy(fontFamily = JetBrainsMonoFamily)
                         )
-                        StatusBadge(label = "${port.latencyMs}ms", status = CheckStatus.PASS)
+                        StatusBadge(
+                            label = "${port.stateLabel} • ${port.latencyMs}ms",
+                            status = if (port.isOpen) CheckStatus.PASS else CheckStatus.INFO
+                        )
                     }
                     if (!port.banner.isNullOrBlank()) {
                         Spacer(Modifier.height(4.dp))
@@ -221,15 +253,15 @@ fun UrlSecurityPanel(viewModel: ToolkitViewModel) {
         item {
             CyberCard {
                 CyberSectionHeader(
-                    title = "URL, TLS & Header Security Checker",
-                    subtitle = "Inspects X.509 certificate chain, TLS cipher & HTTP security headers",
+                    title = "TLS & HTTP Security Checker",
+                    subtitle = "Cek sertifikat HTTPS, kedaluwarsa, SAN, security headers & flag cookie",
                     icon = Icons.Rounded.Http
                 )
                 Spacer(Modifier.height(10.dp))
                 OutlinedTextField(
                     value = urlInput,
                     onValueChange = { urlInput = it },
-                    label = { Text("Target URL") },
+                    label = { Text("URL Target") },
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
@@ -244,7 +276,7 @@ fun UrlSecurityPanel(viewModel: ToolkitViewModel) {
                         .fillMaxWidth()
                         .testTag("url_check_button")
                 ) {
-                    Text(if (loading) "Inspecting TLS & Headers..." else "Inspect URL Security")
+                    Text(if (loading) "Memeriksa TLS & Headers..." else "Audit Keamanan URL")
                 }
                 if (loading) {
                     Spacer(Modifier.height(8.dp))
@@ -275,7 +307,7 @@ fun UrlSecurityPanel(viewModel: ToolkitViewModel) {
                         )
                     }
                     Spacer(Modifier.height(8.dp))
-                    KeyValueRow("Protocol", r.protocolVersion, true)
+                    KeyValueRow("Protokol", r.protocolVersion, true)
                     KeyValueRow("Cipher Suite", r.cipherSuite, true)
                     r.serverBanner?.let { KeyValueRow("Server Header", it, true) }
                 }
@@ -284,12 +316,35 @@ fun UrlSecurityPanel(viewModel: ToolkitViewModel) {
             r.certificate?.let { cert ->
                 item {
                     CyberCard {
-                        Text("TLS X.509 Certificate", style = MaterialTheme.typography.titleSmall)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Sertifikat TLS X.509", style = MaterialTheme.typography.titleSmall)
+                            StatusBadge(
+                                label = when {
+                                    cert.isExpired -> "KEDALUWARSA"
+                                    cert.isSelfSigned -> "SELF-SIGNED"
+                                    cert.daysRemaining < 15 -> "${cert.daysRemaining} HARI"
+                                    else -> "VALID (${cert.daysRemaining}h)"
+                                },
+                                status = when {
+                                    cert.isExpired || cert.isSelfSigned -> CheckStatus.FAIL
+                                    cert.daysRemaining < 15 -> CheckStatus.WARN
+                                    else -> CheckStatus.PASS
+                                }
+                            )
+                        }
                         Spacer(Modifier.height(6.dp))
                         KeyValueRow("Subject", cert.subject, true)
                         KeyValueRow("Issuer", cert.issuer, true)
-                        KeyValueRow("Valid Until", "${cert.validUntil} (${cert.daysRemaining}d left)", true)
-                        KeyValueRow("Signature Alg", cert.signatureAlgorithm, true)
+                        KeyValueRow("Berlaku Dari", cert.validFrom, true)
+                        KeyValueRow("Kedaluwarsa", cert.validUntil, true)
+                        KeyValueRow("Algoritma", cert.signatureAlgorithm, true)
+                        if (cert.subjectAltNames.isNotEmpty()) {
+                            KeyValueRow("SAN", cert.subjectAltNames.take(6).joinToString(", "), true)
+                        }
                     }
                 }
             }
@@ -305,7 +360,7 @@ fun UrlSecurityPanel(viewModel: ToolkitViewModel) {
                         ) {
                             Text(h.headerName, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
                             StatusBadge(
-                                label = if (h.present) "PRESENT" else "MISSING",
+                                label = if (h.present) "ADA" else "HILANG",
                                 status = if (h.present) CheckStatus.PASS else CheckStatus.WARN
                             )
                         }
@@ -319,10 +374,22 @@ fun UrlSecurityPanel(viewModel: ToolkitViewModel) {
                 }
             }
 
+            if (r.cookieFindings.isNotEmpty()) {
+                item {
+                    CyberCard {
+                        Text("Audit Keamanan Cookie", style = MaterialTheme.typography.titleSmall)
+                        Spacer(Modifier.height(4.dp))
+                        r.cookieFindings.forEach { cf ->
+                            Text("• $cf", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                }
+            }
+
             if (r.findings.isNotEmpty()) {
                 item {
                     CyberCard {
-                        Text("Audit Notes", style = MaterialTheme.typography.titleSmall)
+                        Text("Ringkasan Temuan & Penjelasan", style = MaterialTheme.typography.titleSmall)
                         Spacer(Modifier.height(4.dp))
                         r.findings.forEach { f ->
                             Text("• $f", style = MaterialTheme.typography.bodySmall)
@@ -334,6 +401,7 @@ fun UrlSecurityPanel(viewModel: ToolkitViewModel) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AppSecurityPanel(viewModel: ToolkitViewModel) {
     val apps by viewModel.analyzedApps.collectAsStateWithLifecycle()
@@ -341,6 +409,7 @@ fun AppSecurityPanel(viewModel: ToolkitViewModel) {
     val loading by viewModel.isAppsLoading.collectAsStateWithLifecycle()
 
     var searchQuery by remember { mutableStateOf("") }
+    var filterType by remember { mutableStateOf("ALL") } // ALL, HIGH, MEDIUM, USER, SYSTEM
     var inspectedApp by remember { mutableStateOf<AnalyzedAppInfo?>(null) }
 
     val apkPicker = rememberLauncherForActivityResult(
@@ -353,11 +422,19 @@ fun AppSecurityPanel(viewModel: ToolkitViewModel) {
         if (apps.isEmpty()) viewModel.analyzeInstalledApps()
     }
 
-    val filtered = remember(apps, searchQuery) {
-        if (searchQuery.isBlank()) apps
-        else apps.filter {
-            it.appName.contains(searchQuery, ignoreCase = true) ||
-                it.packageName.contains(searchQuery, ignoreCase = true)
+    val filtered = remember(apps, searchQuery, filterType) {
+        apps.filter { app ->
+            val matchText = searchQuery.isBlank() ||
+                app.appName.contains(searchQuery, ignoreCase = true) ||
+                app.packageName.contains(searchQuery, ignoreCase = true)
+            val matchFilter = when (filterType) {
+                "HIGH" -> app.riskLevel == "HIGH"
+                "MEDIUM" -> app.riskLevel == "MEDIUM"
+                "USER" -> !app.isSystemApp
+                "SYSTEM" -> app.isSystemApp
+                else -> true
+            }
+            matchText && matchFilter
         }
     }
 
@@ -369,8 +446,8 @@ fun AppSecurityPanel(viewModel: ToolkitViewModel) {
         item {
             CyberCard {
                 CyberSectionHeader(
-                    title = "Android App Security Analyzer",
-                    subtitle = "Checks debuggable, backup, cleartext, exported IPC, signing SHA-256 & permissions",
+                    title = "App Security Analyzer",
+                    subtitle = "Cek izin berbahaya (diminta & aktif), debuggable, backup, cleartext, exported IPC & SHA-256",
                     icon = Icons.Rounded.Apps
                 )
                 Spacer(Modifier.height(10.dp))
@@ -395,18 +472,34 @@ fun AppSecurityPanel(viewModel: ToolkitViewModel) {
                     ) {
                         Icon(Icons.Rounded.FileOpen, contentDescription = null)
                         Spacer(Modifier.width(6.dp))
-                        Text("Inspect APK")
+                        Text("Audit APK")
                     }
                 }
                 Spacer(Modifier.height(8.dp))
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
-                    label = { Text("Filter apps by name or package...") },
+                    label = { Text("Cari nama atau package...") },
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
+                Spacer(Modifier.height(8.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(
+                        "ALL" to "Semua (${apps.size})",
+                        "HIGH" to "Tinggi (${apps.count { it.riskLevel == "HIGH" }})",
+                        "MEDIUM" to "Sedang (${apps.count { it.riskLevel == "MEDIUM" }})",
+                        "USER" to "User",
+                        "SYSTEM" to "Sistem"
+                    ).forEach { (key, label) ->
+                        FilterChip(
+                            selected = filterType == key,
+                            onClick = { filterType = key },
+                            label = { Text(label) }
+                        )
+                    }
+                }
                 if (loading) {
                     Spacer(Modifier.height(8.dp))
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
@@ -425,7 +518,7 @@ fun AppSecurityPanel(viewModel: ToolkitViewModel) {
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("External APK: ${apk.appName}", style = MaterialTheme.typography.titleMedium)
+                        Text("APK Eksternal: ${apk.appName}", style = MaterialTheme.typography.titleMedium)
                         StatusBadge(
                             label = "${apk.riskLevel} (${apk.riskScore})",
                             status = when (apk.riskLevel) {
@@ -436,7 +529,7 @@ fun AppSecurityPanel(viewModel: ToolkitViewModel) {
                         )
                     }
                     Text(apk.packageName, style = MaterialTheme.typography.labelSmall)
-                    TextButton(onClick = { viewModel.clearSelectedApk() }) { Text("Dismiss APK") }
+                    TextButton(onClick = { viewModel.clearSelectedApk() }) { Text("Tutup APK") }
                 }
             }
         }
@@ -467,7 +560,7 @@ fun AppSecurityPanel(viewModel: ToolkitViewModel) {
                 }
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "v${app.versionName} • targetSdk ${app.targetSdk} • ${app.dangerousPermissions.size} sensitive perms • ${app.exportedUnprotectedCount} exported",
+                    text = "v${app.versionName} • SDK ${app.targetSdk} • ${app.grantedDangerousPermissions.size}/${app.dangerousPermissions.size} izin sensitif aktif • ${app.exportedUnprotectedCount} exported",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -483,12 +576,35 @@ fun AppSecurityPanel(viewModel: ToolkitViewModel) {
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     item {
                         KeyValueRow("Package", app.packageName, true)
-                        KeyValueRow("Version", "${app.versionName} (${app.versionCode})", true)
+                        KeyValueRow("Versi", "${app.versionName} (${app.versionCode})", true)
                         KeyValueRow("Target / Min SDK", "${app.targetSdk} / ${app.minSdk}", true)
+                        KeyValueRow("Tipe", if (app.isSystemApp) "Sistem" else "Pengguna", false)
                         KeyValueRow("Debuggable", "${app.isDebuggable}", true)
                         KeyValueRow("Allow Backup", "${app.allowsBackup}", true)
                         KeyValueRow("Cleartext HTTP", "${app.usesCleartextTraffic}", true)
                         KeyValueRow("Signing SHA-256", app.signingSha256, true)
+                    }
+                    if (app.grantedDangerousPermissions.isNotEmpty()) {
+                        item {
+                            Text("Izin Sensitif Aktif (${app.grantedDangerousPermissions.size}):", style = MaterialTheme.typography.labelMedium)
+                            Text(
+                                app.grantedDangerousPermissions.joinToString(", "),
+                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
+                    if (app.dangerousPermissions.isNotEmpty()) {
+                        item {
+                            Text("Semua Izin Sensitif Diminta (${app.dangerousPermissions.size}):", style = MaterialTheme.typography.labelMedium)
+                            Text(
+                                app.dangerousPermissions.joinToString(", "),
+                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily)
+                            )
+                        }
+                    }
+                    item {
+                        Text("Temuan Risiko:", style = MaterialTheme.typography.labelMedium)
                     }
                     items(app.findings) { f ->
                         Text(
@@ -499,7 +615,7 @@ fun AppSecurityPanel(viewModel: ToolkitViewModel) {
                 }
             },
             confirmButton = {
-                TextButton(onClick = { inspectedApp = null }) { Text("Close") }
+                TextButton(onClick = { inspectedApp = null }) { Text("Tutup") }
             }
         )
     }
@@ -508,10 +624,8 @@ fun AppSecurityPanel(viewModel: ToolkitViewModel) {
 @Composable
 fun LanScannerPanel(viewModel: ToolkitViewModel) {
     val progress by viewModel.lanProgress.collectAsStateWithLifecycle()
-    val settings by viewModel.settings.collectAsStateWithLifecycle()
-    var authorized by remember(settings.authorizationConfirmedDefault) {
-        mutableStateOf(settings.authorizationConfirmedDefault)
-    }
+    var authorized by remember { mutableStateOf(false) }
+    val detectedSubnet = remember(progress?.isFinished) { viewModel.detectCurrentSubnet() }
 
     val isScanning = progress != null && progress?.isFinished == false
 
@@ -523,25 +637,32 @@ fun LanScannerPanel(viewModel: ToolkitViewModel) {
         item {
             CyberCard {
                 CyberSectionHeader(
-                    title = "Authorized Local Network Scanner",
-                    subtitle = "Discovers active hosts on your current /24 LAN subnet",
+                    title = "Network Scanner Jaringan Sendiri",
+                    subtitle = "Deteksi subnet Wi-Fi aktif, ping/reachability & probe port TCP",
                     icon = Icons.Rounded.Radar
                 )
+                Spacer(Modifier.height(8.dp))
+                KeyValueRow("Transport", detectedSubnet.transportLabel, false)
+                KeyValueRow("IP Lokal", detectedSubnet.localIp ?: "Tidak ada", true)
+                KeyValueRow("Subnet Target", detectedSubnet.subnetCidr, true)
+                KeyValueRow("Gateway", detectedSubnet.gatewayIp ?: "Tidak terdeteksi", true)
                 Spacer(Modifier.height(10.dp))
                 AuthorizationConsentCard(
                     checked = authorized,
                     onCheckedChange = { authorized = it },
-                    scopeText = "I own or am authorized to audit devices on this local Wi-Fi/LAN network."
+                    scopeText = "Ini jaringan Wi-Fi/LAN milik saya sendiri (atau saya memiliki izin untuk mengaudit perangkat di subnet ini)."
                 )
                 Spacer(Modifier.height(10.dp))
                 if (isScanning) {
                     OutlinedButton(
                         onClick = { viewModel.stopLanScan() },
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("lan_scan_stop_button")
                     ) {
                         Icon(Icons.Rounded.Stop, contentDescription = null)
                         Spacer(Modifier.width(6.dp))
-                        Text("Stop LAN Sweep")
+                        Text("Hentikan Scan LAN")
                     }
                 } else {
                     Button(
@@ -553,7 +674,7 @@ fun LanScannerPanel(viewModel: ToolkitViewModel) {
                     ) {
                         Icon(Icons.Rounded.PlayArrow, contentDescription = null)
                         Spacer(Modifier.width(6.dp))
-                        Text("Scan Local Subnet")
+                        Text(if (authorized) "Scan Subnet Lokal" else "Centang Izin Terlebih Dahulu")
                     }
                 }
             }
@@ -567,11 +688,15 @@ fun LanScannerPanel(viewModel: ToolkitViewModel) {
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text("Subnet ${p.subnetCidr}", style = MaterialTheme.typography.titleMedium)
-                            Text("Local: ${p.localIp} • Gateway: ${p.gatewayIp ?: "Unknown"}", style = MaterialTheme.typography.bodySmall)
+                            Text(
+                                "Lokal: ${p.localIp} • Gateway: ${p.gatewayIp ?: "-"} • ${p.durationMs}ms" +
+                                    if (p.wasCancelled) " (dihentikan)" else "",
+                                style = MaterialTheme.typography.bodySmall
+                            )
                         }
-                        StatusBadge(label = "${p.discoveredHosts.size} HOSTS", status = CheckStatus.INFO)
+                        StatusBadge(label = "${p.discoveredHosts.size} HOST", status = CheckStatus.INFO)
                     }
                     if (!p.isFinished && p.totalHosts > 0) {
                         Spacer(Modifier.height(8.dp))
@@ -580,7 +705,15 @@ fun LanScannerPanel(viewModel: ToolkitViewModel) {
                             modifier = Modifier.fillMaxWidth()
                         )
                         Spacer(Modifier.height(4.dp))
-                        Text("Probed ${p.scannedHosts}/${p.totalHosts} addresses...", style = MaterialTheme.typography.labelSmall)
+                        Text("Memeriksa ${p.scannedHosts}/${p.totalHosts} alamat...", style = MaterialTheme.typography.labelSmall)
+                    }
+                    if (p.macAvailabilityNote.isNotBlank()) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            p.macAvailabilityNote,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                     if (p.error != null) {
                         Spacer(Modifier.height(6.dp))
@@ -607,7 +740,7 @@ fun LanScannerPanel(viewModel: ToolkitViewModel) {
                             Text(host.hostname, style = MaterialTheme.typography.bodySmall)
                         }
                         val badgeLabel = when {
-                            host.isLocalDevice -> "THIS DEVICE"
+                            host.isLocalDevice -> "PERANGKAT INI"
                             host.isGateway -> "GATEWAY"
                             else -> "${host.latencyMs}ms"
                         }
@@ -618,8 +751,14 @@ fun LanScannerPanel(viewModel: ToolkitViewModel) {
                     }
                     Spacer(Modifier.height(4.dp))
                     Text(
+                        text = "MAC: ${host.macAddress} • Metode: ${host.discoveryMethod}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
                         text = if (host.openPorts.isNotEmpty()) {
-                            "Open ports: ${host.openPorts.joinToString(", ")} • ${host.securityNote}"
+                            "Port terbuka: ${host.openPorts.joinToString(", ")} • ${host.securityNote}"
                         } else host.securityNote,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant

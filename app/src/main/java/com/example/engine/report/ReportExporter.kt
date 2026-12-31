@@ -34,13 +34,30 @@ class ReportExporter(
         val sdf = SimpleDateFormat("yyyy-MM-dd HH:mm:ss z", Locale.US)
         val generatedAt = sdf.format(Date())
 
+        val highCount = records.count { it.severity == "HIGH" }
+        val warnCount = records.count { it.severity == "WARN" }
+        val safeCount = records.count { it.severity == "SAFE" }
+        val infoCount = records.count { it.severity == "INFO" }
+        val disclaimer = "Hanya digunakan untuk audit keamanan defensif pada perangkat dan jaringan milik sendiri atau yang telah mendapatkan izin tertulis."
+
         return when (format) {
             ReportFormat.JSON -> {
                 val root = JSONObject()
                 root.put("generator", "Hacker Toolkit Android")
                 root.put("generatedAt", generatedAt)
-                root.put("device", "${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE})")
+                root.put("device", "${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE}, API ${Build.VERSION.SDK_INT})")
+                root.put("disclaimer", disclaimer)
                 root.put("auditorNote", auditorNote)
+                root.put(
+                    "executiveSummary",
+                    JSONObject().apply {
+                        put("totalScans", records.size)
+                        put("high", highCount)
+                        put("warn", warnCount)
+                        put("safe", safeCount)
+                        put("info", infoCount)
+                    }
+                )
                 val arr = JSONArray()
                 records.forEach { rec ->
                     arr.put(
@@ -60,23 +77,28 @@ class ReportExporter(
                 root.toString(2)
             }
             ReportFormat.MARKDOWN, ReportFormat.TEXT -> buildString {
-                appendLine("# HACKER TOOLKIT — SECURITY AUDIT REPORT")
-                appendLine("Generated: $generatedAt")
-                appendLine("Host Device: ${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE}, API ${Build.VERSION.SDK_INT})")
+                appendLine("# HACKER TOOLKIT — LAPORAN AUDIT KEAMANAN")
+                appendLine("> $disclaimer")
+                appendLine()
+                appendLine("- **Dibuat Pada**: $generatedAt")
+                appendLine("- **Perangkat Auditor**: ${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE}, API ${Build.VERSION.SDK_INT})")
                 if (auditorNote.isNotBlank()) {
-                    appendLine("Auditor Note: $auditorNote")
+                    appendLine("- **Catatan Auditor**: $auditorNote")
                 }
-                appendLine("Total Included Records: ${records.size}")
+                appendLine()
+                appendLine("## Ringkasan Eksekutif")
+                appendLine("- **Total Pemeriksaan**: ${records.size}")
+                appendLine("- **HIGH**: $highCount | **WARN**: $warnCount | **SAFE**: $safeCount | **INFO**: $infoCount")
                 appendLine()
                 appendLine("---")
                 appendLine()
                 if (records.isEmpty()) {
-                    appendLine("No scan records selected or recorded yet.")
+                    appendLine("Belum ada catatan scan yang dipilih atau tersimpan.")
                 } else {
                     records.forEachIndexed { index, rec ->
                         appendLine("### ${index + 1}. [${rec.severity}] ${rec.scanType} — ${rec.target}")
-                        appendLine("Timestamp: ${sdf.format(Date(rec.timestamp))} | Duration: ${rec.durationMs}ms")
-                        appendLine("Summary: ${rec.summary}")
+                        appendLine("Waktu: ${sdf.format(Date(rec.timestamp))} | Durasi: ${rec.durationMs}ms")
+                        appendLine("Ringkasan: ${rec.summary}")
                         appendLine()
                         appendLine(rec.rawReportMarkdown)
                         appendLine()

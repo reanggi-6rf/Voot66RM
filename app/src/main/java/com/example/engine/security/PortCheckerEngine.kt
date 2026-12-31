@@ -1,10 +1,13 @@
 package com.example.engine.security
 
 import com.example.data.local.ToolkitRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
@@ -19,6 +22,7 @@ data class PortScanEntry(
     val serviceName: String,
     val isOpen: Boolean,
     val latencyMs: Long,
+    val stateLabel: String = if (isOpen) "TERBUKA" else "TERTUTUP",
     val banner: String? = null
 )
 
@@ -28,24 +32,28 @@ data class PortScanProgress(
     val scannedCount: Int,
     val totalCount: Int,
     val openPorts: List<PortScanEntry>,
+    val allResults: List<PortScanEntry> = emptyList(),
     val isFinished: Boolean,
+    val wasCancelled: Boolean = false,
     val durationMs: Long,
     val error: String? = null
 ) {
+    val closedCount: Int get() = allResults.count { !it.isOpen }
+
     fun toMarkdownReport(): String = buildString {
-        appendLine("## Authorized Port Check: $targetHost ($resolvedIp)")
-        appendLine("- **Ports Scanned**: $scannedCount / $totalCount")
-        appendLine("- **Open Ports Found**: ${openPorts.size}")
-        appendLine("- **Duration**: ${durationMs}ms")
+        appendLine("## Pemeriksaan Port TCP (Authorized): $targetHost ($resolvedIp)")
+        appendLine("- **Port Diperiksa**: $scannedCount / $totalCount${if (wasCancelled) " (dihentikan pengguna)" else ""}")
+        appendLine("- **Terbuka**: ${openPorts.size} | **Tertutup/Filtered**: $closedCount")
+        appendLine("- **Durasi**: ${durationMs}ms")
         appendLine()
-        if (openPorts.isEmpty()) {
-            appendLine("No open TCP ports detected in the selected range.")
+        if (allResults.isEmpty()) {
+            appendLine("Tidak ada hasil port.")
         } else {
-            appendLine("| Port | Service | Latency | Banner |")
-            appendLine("|------|---------|---------|--------|")
-            openPorts.sortedBy { it.port }.forEach { p ->
+            appendLine("| Port | Status | Layanan | Latency | Banner |")
+            appendLine("|------|--------|---------|---------|--------|")
+            allResults.sortedBy { it.port }.forEach { p ->
                 val bannerSafe = p.banner?.replace("\n", " ")?.take(48) ?: "-"
-                appendLine("| ${p.port}/tcp | ${p.serviceName} | ${p.latencyMs}ms | $bannerSafe |")
+                appendLine("| ${p.port}/tcp | ${p.stateLabel} | ${p.serviceName} | ${p.latencyMs}ms | $bannerSafe |")
             }
         }
     }
@@ -141,9 +149,10 @@ class PortCheckerEngine(private val repository: ToolkitRepository) {
                     scannedCount = 0,
                     totalCount = ports.size,
                     openPorts = emptyList(),
+                    allResults = emptyList(),
                     isFinished = true,
                     durationMs = 0,
-                    error = "Target host or port list is invalid."
+                    error = "Target host atau daftar port tidak valid."
                 )
             )
             return@flow
@@ -160,15 +169,17 @@ class PortCheckerEngine(private val repository: ToolkitRepository) {
                     scannedCount = 0,
                     totalCount = ports.size,
                     openPorts = emptyList(),
+                    allResults = emptyList(),
                     isFinished = true,
                     durationMs = System.currentTimeMillis() - startMs,
-                    error = "Could not resolve host '$host': ${err.message}"
+                    error = "Gagal resolve host '$host': ${err.message}"
                 )
             )
             return@flow
         }
 
         val openList = mutableListOf<PortScanEntry>()
+        val allList = mutableListOf<PortScanEntry>()
         var scanned = 0
         val semaphore = Semaphore(24)
 
@@ -179,24 +190,48 @@ class PortCheckerEngine(private val repository: ToolkitRepository) {
                 scannedCount = 0,
                 totalCount = ports.size,
                 openPorts = emptyList(),
+                allResults = emptyList(),
                 isFinished = false,
                 durationMs = 0
             )
         )
 
-        ports.chunked(16).forEach { batch ->
-            val results = coroutineScope {
-                batch.map { port ->
-                    async(Dispatchers.IO) {
-                        semaphore.withPermit {
-                            probeTcpPort(resolvedIp, port, timeoutMs)
+        try {
+            ports.chunked(12).forEach { batch ->
+                currentCoroutineContext().ensureActive()
+                val results = coroutineScope {
+                    batch.map { port ->
+                        async(Dispatchers.IO) {
+                            currentCoroutineContext().ensureActive()
+                            semaphore.withPermit {
+                                probeTcpPort(resolvedIp, port, timeoutMs)
+                            }
                         }
-                    }
-                }.awaitAll()
-            }
-            scanned += batch.size
-            results.filter { it.isOpen }.forEach { openList += it }
+                    }.awaitAll()
+                }
+                scanned += batch.size
+                allList += results
+                results.filter { it.isOpen }.forEach { openList += it }
 
+                emit(
+                    PortScanProgress(
+                        targetHost = host,
+                        resolvedIp = resolvedIp,
+                        scannedCount = scanned,
+                        totalCount = ports.size,
+                        openPorts = openList.sortedBy { it.port },
+                        allResults = allList.sortedBy { it.port },
+                        isFinished = scanned >= ports.size,
+                        durationMs = System.currentTimeMillis() - startMs
+                    )
+                )
+            }
+
+            repository.logInfo(
+                "PortChecker",
+                "Scanned $host ($resolvedIp): ${openList.size}/${ports.size} open in ${System.currentTimeMillis() - startMs}ms"
+            )
+        } catch (ce: CancellationException) {
             emit(
                 PortScanProgress(
                     targetHost = host,
@@ -204,16 +239,14 @@ class PortCheckerEngine(private val repository: ToolkitRepository) {
                     scannedCount = scanned,
                     totalCount = ports.size,
                     openPorts = openList.sortedBy { it.port },
-                    isFinished = scanned >= ports.size,
+                    allResults = allList.sortedBy { it.port },
+                    isFinished = true,
+                    wasCancelled = true,
                     durationMs = System.currentTimeMillis() - startMs
                 )
             )
+            throw ce
         }
-
-        repository.logInfo(
-            "PortChecker",
-            "Scanned $host ($resolvedIp): ${openList.size}/${ports.size} open in ${System.currentTimeMillis() - startMs}ms"
-        )
     }.flowOn(Dispatchers.IO)
 
     private fun probeTcpPort(ip: String, port: Int, timeoutMs: Int): PortScanEntry {
@@ -223,7 +256,7 @@ class PortCheckerEngine(private val repository: ToolkitRepository) {
                 socket.connect(InetSocketAddress(ip, port), timeoutMs)
                 val latency = System.currentTimeMillis() - t0
                 val banner = runCatching {
-                    socket.soTimeout = 300
+                    socket.soTimeout = 280
                     val buf = ByteArray(128)
                     val read = socket.getInputStream().read(buf)
                     if (read > 0) {
@@ -239,15 +272,25 @@ class PortCheckerEngine(private val repository: ToolkitRepository) {
                     serviceName = serviceNameFor(port),
                     isOpen = true,
                     latencyMs = latency,
+                    stateLabel = "TERBUKA",
                     banner = banner
                 )
             }
+        } catch (e: java.net.SocketTimeoutException) {
+            PortScanEntry(
+                port = port,
+                serviceName = serviceNameFor(port),
+                isOpen = false,
+                latencyMs = System.currentTimeMillis() - t0,
+                stateLabel = "FILTERED"
+            )
         } catch (_: Exception) {
             PortScanEntry(
                 port = port,
                 serviceName = serviceNameFor(port),
                 isOpen = false,
-                latencyMs = System.currentTimeMillis() - t0
+                latencyMs = System.currentTimeMillis() - t0,
+                stateLabel = "TERTUTUP"
             )
         }
     }

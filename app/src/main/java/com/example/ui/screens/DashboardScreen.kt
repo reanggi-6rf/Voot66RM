@@ -177,6 +177,9 @@ fun DashboardScreen(
         },
         QuickModuleItem("LAN Scanner", "Authorized /24 sweep", Icons.Rounded.Radar, cyber.warning, "dash_lan_scanner") {
             onOpenSecurityTool(SecurityToolTab.LAN)
+        },
+        QuickModuleItem("Hash & PW Audit", "File MD5/SHA & entropi", Icons.Rounded.Security, cyber.violet, "dash_hash_pw") {
+            onOpenSecurityTool(SecurityToolTab.HASH_PW)
         }
     )
 

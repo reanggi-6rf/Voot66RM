@@ -241,7 +241,7 @@ fun AuthorizationConsentCard(
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        text = "Authorized Testing Confirmation",
+                        text = "Konfirmasi Izin Audit Legal",
                         style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.onSurface
                     )
@@ -253,6 +253,39 @@ fun AuthorizationConsentCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+        }
+    }
+}
+
+@Composable
+fun LegalAuditBanner(
+    text: String = "Peringatan: Gunakan hanya pada perangkat dan jaringan milik Anda sendiri atau yang memiliki izin tertulis."
+) {
+    val cyber = LocalCyberColors.current
+    Surface(
+        shape = MaterialTheme.shapes.small,
+        color = cyber.warningContainer.copy(alpha = 0.35f),
+        border = BorderStroke(1.dp, cyber.warning.copy(alpha = 0.45f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Warning,
+                contentDescription = null,
+                tint = cyber.warning,
+                modifier = Modifier.size(16.dp)
+            )
+            Text(
+                text = text,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurface
+            )
         }
     }
 }

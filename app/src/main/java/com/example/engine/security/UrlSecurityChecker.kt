@@ -6,7 +6,10 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.security.cert.X509Certificate
+import java.text.SimpleDateFormat
 import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 import java.util.concurrent.TimeUnit
 
 data class SecurityHeaderCheck(
@@ -23,7 +26,9 @@ data class TlsCertSummary(
     val validUntil: String,
     val daysRemaining: Long,
     val isExpired: Boolean,
-    val signatureAlgorithm: String
+    val isSelfSigned: Boolean,
+    val signatureAlgorithm: String,
+    val subjectAltNames: List<String> = emptyList()
 )
 
 data class UrlSecurityResult(
@@ -37,33 +42,44 @@ data class UrlSecurityResult(
     val certificate: TlsCertSummary?,
     val headers: List<SecurityHeaderCheck>,
     val serverBanner: String?,
+    val cookieFindings: List<String> = emptyList(),
     val grade: String,
     val score: Int,
     val findings: List<String>,
     val error: String? = null
 ) {
     fun toMarkdownReport(): String = buildString {
-        appendLine("## URL & TLS Security Audit: $requestedUrl")
-        appendLine("- **Final URL**: $finalUrl")
-        appendLine("- **HTTP Status**: $httpStatusCode | **Grade**: $grade ($score/100)")
+        appendLine("## Audit Keamanan TLS & HTTP: $requestedUrl")
+        appendLine("- **URL Akhir**: $finalUrl")
+        appendLine("- **Status HTTP**: $httpStatusCode | **Skor**: $grade ($score/100)")
         appendLine("- **TLS / Cipher**: $protocolVersion / $cipherSuite")
-        appendLine("- **Latency**: ${latencyMs}ms")
+        appendLine("- **Latensi**: ${latencyMs}ms")
         certificate?.let { cert ->
             appendLine()
-            appendLine("### TLS Certificate")
+            appendLine("### Sertifikat TLS X.509")
             appendLine("- **Subject**: ${cert.subject}")
             appendLine("- **Issuer**: ${cert.issuer}")
-            appendLine("- **Valid Until**: ${cert.validUntil} (${cert.daysRemaining} days left)")
-            appendLine("- **Algorithm**: ${cert.signatureAlgorithm}")
+            appendLine("- **Berlaku Dari**: ${cert.validFrom}")
+            appendLine("- **Kedaluwarsa**: ${cert.validUntil} (${cert.daysRemaining} hari tersisa)")
+            appendLine("- **Algoritma**: ${cert.signatureAlgorithm}")
+            if (cert.isSelfSigned) appendLine("- **Peringatan**: Sertifikat self-signed terdeteksi")
+            if (cert.subjectAltNames.isNotEmpty()) {
+                appendLine("- **SAN**: ${cert.subjectAltNames.take(8).joinToString(", ")}")
+            }
         }
         appendLine()
         appendLine("### HTTP Security Headers")
         headers.forEach {
-            appendLine("- **${it.headerName}**: ${if (it.present) "Present (${it.value})" else "Missing — ${it.recommendation}"}")
+            appendLine("- **${it.headerName}**: ${if (it.present) "Ada (${it.value})" else "Tidak Ada — ${it.recommendation}"}")
+        }
+        if (cookieFindings.isNotEmpty()) {
+            appendLine()
+            appendLine("### Keamanan Cookie")
+            cookieFindings.forEach { appendLine("- $it") }
         }
         if (findings.isNotEmpty()) {
             appendLine()
-            appendLine("### Findings")
+            appendLine("### Temuan & Penjelasan")
             findings.forEach { appendLine("- $it") }
         }
     }
@@ -99,18 +115,27 @@ class UrlSecurityChecker(private val repository: ToolkitRepository) {
                 val isHttps = finalUrl.startsWith("https://", ignoreCase = true)
                 val handshake = response.handshake
 
+                val dateFmt = SimpleDateFormat("yyyy-MM-dd HH:mm 'UTC'", Locale.US).apply {
+                    timeZone = TimeZone.getTimeZone("UTC")
+                }
+
                 val leafCert = handshake?.peerCertificates?.firstOrNull() as? X509Certificate
                 val certSummary = leafCert?.let { cert ->
                     val now = Date()
                     val daysLeft = (cert.notAfter.time - now.time) / (1000L * 60 * 60 * 24)
+                    val sans = runCatching {
+                        cert.subjectAlternativeNames?.mapNotNull { it.getOrNull(1)?.toString() }.orEmpty()
+                    }.getOrDefault(emptyList())
                     TlsCertSummary(
                         subject = cert.subjectX500Principal.name,
                         issuer = cert.issuerX500Principal.name,
-                        validFrom = cert.notBefore.toString(),
-                        validUntil = cert.notAfter.toString(),
+                        validFrom = dateFmt.format(cert.notBefore),
+                        validUntil = dateFmt.format(cert.notAfter),
                         daysRemaining = daysLeft,
                         isExpired = now.after(cert.notAfter),
-                        signatureAlgorithm = cert.sigAlgName
+                        isSelfSigned = cert.subjectX500Principal == cert.issuerX500Principal,
+                        signatureAlgorithm = cert.sigAlgName,
+                        subjectAltNames = sans.take(12)
                     )
                 }
 
@@ -120,73 +145,111 @@ class UrlSecurityChecker(private val repository: ToolkitRepository) {
                 val xcto = response.header("X-Content-Type-Options")
                 val referrer = response.header("Referrer-Policy")
                 val permsPolicy = response.header("Permissions-Policy")
+                val coop = response.header("Cross-Origin-Opener-Policy")
                 val serverBanner = response.header("Server")
+                val setCookies = response.headers("Set-Cookie")
 
                 val headerChecks = listOf(
                     SecurityHeaderCheck(
                         "Strict-Transport-Security",
                         hsts != null,
                         hsts,
-                        "Enable HSTS to prevent SSL stripping attacks."
+                        "Aktifkan HSTS (max-age minimal 31536000) untuk mencegah serangan SSL stripping."
                     ),
                     SecurityHeaderCheck(
                         "Content-Security-Policy",
                         csp != null,
-                        csp?.take(80),
-                        "Define CSP to mitigate XSS and injection."
+                        csp?.take(100),
+                        "Terapkan CSP untuk membatasi sumber skrip dan mengurangi risiko XSS."
                     ),
                     SecurityHeaderCheck(
                         "X-Frame-Options",
                         xfo != null,
                         xfo,
-                        "Set DENY or SAMEORIGIN to block clickjacking."
+                        "Atur DENY atau SAMEORIGIN untuk melindungi dari clickjacking."
                     ),
                     SecurityHeaderCheck(
                         "X-Content-Type-Options",
                         xcto != null,
                         xcto,
-                        "Set 'nosniff' to prevent MIME-type confusion."
+                        "Atur nilai 'nosniff' agar browser tidak menebak MIME type secara tidak aman."
                     ),
                     SecurityHeaderCheck(
                         "Referrer-Policy",
                         referrer != null,
                         referrer,
-                        "Restrict referrer leakage across origins."
+                        "Batasi kebocoran informasi URL asal ke domain eksternal."
                     ),
                     SecurityHeaderCheck(
                         "Permissions-Policy",
                         permsPolicy != null,
-                        permsPolicy?.take(80),
-                        "Restrict powerful browser APIs."
+                        permsPolicy?.take(100),
+                        "Batasi akses fitur browser sensitif (kamera, mic, lokasi)."
+                    ),
+                    SecurityHeaderCheck(
+                        "Cross-Origin-Opener-Policy",
+                        coop != null,
+                        coop,
+                        "Pisahkan browsing context (same-origin) untuk mitigasi serangan lintas origin."
                     )
                 )
+
+                val cookieFindings = mutableListOf<String>()
+                setCookies.forEach { cookie ->
+                    val name = cookie.substringBefore("=").trim()
+                    val lower = cookie.lowercase(Locale.US)
+                    val missing = mutableListOf<String>()
+                    if (!lower.contains("secure")) missing += "Secure"
+                    if (!lower.contains("httponly")) missing += "HttpOnly"
+                    if (!lower.contains("samesite")) missing += "SameSite"
+                    if (missing.isNotEmpty()) {
+                        cookieFindings += "Cookie '$name' tidak memiliki flag: ${missing.joinToString(", ")}"
+                    }
+                }
 
                 val findings = mutableListOf<String>()
                 var score = 100
                 if (!isHttps) {
                     score -= 40
-                    findings += "Connection is unencrypted HTTP; traffic can be intercepted."
+                    findings += "Koneksi menggunakan HTTP tanpa enkripsi; trafik rentan disadap (MITM)."
                 }
                 if (certSummary?.isExpired == true) {
                     score -= 35
-                    findings += "TLS certificate is expired."
+                    findings += "Sertifikat TLS sudah kedaluwarsa!"
                 } else if (certSummary != null && certSummary.daysRemaining < 15) {
                     score -= 10
-                    findings += "TLS certificate expires soon (${certSummary.daysRemaining} days)."
+                    findings += "Sertifikat TLS akan kedaluwarsa dalam ${certSummary.daysRemaining} hari."
+                }
+                if (certSummary?.isSelfSigned == true) {
+                    score -= 20
+                    findings += "Sertifikat self-signed terdeteksi (tidak ditandatangani CA publik)."
                 }
                 val proto = handshake?.tlsVersion?.javaName ?: "None (Plaintext)"
                 if (proto.contains("TLSv1.0") || proto.contains("TLSv1.1")) {
                     score -= 20
-                    findings += "Legacy TLS protocol ($proto) negotiated."
+                    findings += "Protokol TLS lawas ($proto) digunakan; disarankan upgrade ke TLS 1.2/1.3."
                 }
                 headerChecks.filter { !it.present }.forEach {
-                    score -= 7
+                    score -= 6
+                }
+                if (hsts != null) {
+                    val maxAge = Regex("max-age=(\\d+)", RegexOption.IGNORE_CASE).find(hsts)?.groupValues?.get(1)?.toLongOrNull()
+                    if (maxAge != null && maxAge < 15_552_000L) {
+                        score -= 3
+                        findings += "HSTS max-age ($maxAge detik) relatif pendek; idealnya >= 31536000 (1 tahun)."
+                    }
+                }
+                if (cookieFindings.isNotEmpty()) {
+                    score -= 5
                 }
                 if (!serverBanner.isNullOrBlank()) {
-                    findings += "Server header discloses technology stack: $serverBanner"
+                    findings += "Header 'Server' menampilkan informasi stack: $serverBanner (bisa disembunyikan)."
                 }
                 if (normalized.startsWith("http://") && isHttps) {
-                    findings += "HTTP automatically redirected to HTTPS (good practice)."
+                    findings += "Baik: HTTP otomatis diarahkan (redirect) ke HTTPS."
+                }
+                if (findings.isEmpty()) {
+                    findings += "Konfigurasi TLS dan header keamanan terlihat solid."
                 }
 
                 score = score.coerceIn(0, 100)
@@ -212,6 +275,7 @@ class UrlSecurityChecker(private val repository: ToolkitRepository) {
                     certificate = certSummary,
                     headers = headerChecks,
                     serverBanner = serverBanner,
+                    cookieFindings = cookieFindings,
                     grade = grade,
                     score = score,
                     findings = findings
@@ -232,7 +296,7 @@ class UrlSecurityChecker(private val repository: ToolkitRepository) {
                 serverBanner = null,
                 grade = "ERR",
                 score = 0,
-                findings = listOf("Connection failed: ${e.message ?: "Unknown network/TLS error"}"),
+                findings = listOf("Koneksi/TLS gagal: ${e.message ?: "Error tidak diketahui"}"),
                 error = e.message ?: "Request failed"
             )
         }

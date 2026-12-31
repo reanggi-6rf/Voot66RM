@@ -118,6 +118,8 @@ fun DeviceAuditPanel(viewModel: ToolkitViewModel) {
                     KeyValueRow("RAM", "${r.availableRamMb} MB free / ${r.totalRamMb} MB", true)
                     KeyValueRow("Data Storage", "${"%.2f".format(Locale.US, r.freeStorageGb)} GB free / ${"%.2f".format(Locale.US, r.totalStorageGb)} GB", true)
                     KeyValueRow("SELinux", r.selinuxStatus, true)
+                    KeyValueRow("Verified Boot", r.verifiedBootState, true)
+                    KeyValueRow("Indikasi Root", if (r.rootDetected) "TERDETEKSI (${r.rootIndicators.size})" else "Tidak Terdeteksi", true)
                     KeyValueRow("Build Tags", r.buildTags, true)
                 }
             }
@@ -249,10 +251,13 @@ fun NetworkInfoPanel(viewModel: ToolkitViewModel) {
 fun DnsLookupPanel(viewModel: ToolkitViewModel) {
     val result by viewModel.dnsResult.collectAsStateWithLifecycle()
     val loading by viewModel.isDnsLoading.collectAsStateWithLifecycle()
+    val whoisResult by viewModel.whoisResult.collectAsStateWithLifecycle()
+    val whoisLoading by viewModel.isWhoisLoading.collectAsStateWithLifecycle()
 
     var domainInput by remember { mutableStateOf("example.com") }
-    val allTypes = listOf("A", "AAAA", "MX", "TXT", "NS", "CNAME")
-    var selectedTypes by remember { mutableStateOf(setOf("A", "AAAA", "MX", "TXT", "NS")) }
+    val allTypes = listOf("A", "AAAA", "MX", "TXT", "CNAME", "NS")
+    var selectedTypes by remember { mutableStateOf(setOf("A", "AAAA", "MX", "TXT", "CNAME")) }
+    var resolverChoice by remember { mutableStateOf("1.1.1.1") }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -262,15 +267,15 @@ fun DnsLookupPanel(viewModel: ToolkitViewModel) {
         item {
             CyberCard {
                 CyberSectionHeader(
-                    title = "Real DNS & DoH Lookup",
-                    subtitle = "Queries system InetAddress resolver + DNS-over-HTTPS",
+                    title = "DNS Lookup (DoH Cloudflare / Google)",
+                    subtitle = "Ambil record A, AAAA, MX, TXT, CNAME & NS asli via DNS-over-HTTPS",
                     icon = Icons.Rounded.Dns
                 )
                 Spacer(Modifier.height(10.dp))
                 OutlinedTextField(
                     value = domainInput,
                     onValueChange = { domainInput = it },
-                    label = { Text("Domain / Hostname") },
+                    label = { Text("Domain / Hostname / IP") },
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
@@ -278,6 +283,19 @@ fun DnsLookupPanel(viewModel: ToolkitViewModel) {
                         .testTag("dns_domain_input")
                 )
                 Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(
+                        selected = resolverChoice == "1.1.1.1",
+                        onClick = { resolverChoice = "1.1.1.1" },
+                        label = { Text("Cloudflare 1.1.1.1") }
+                    )
+                    FilterChip(
+                        selected = resolverChoice == "8.8.8.8",
+                        onClick = { resolverChoice = "8.8.8.8" },
+                        label = { Text("Google 8.8.8.8") }
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -294,18 +312,29 @@ fun DnsLookupPanel(viewModel: ToolkitViewModel) {
                     }
                 }
                 Spacer(Modifier.height(10.dp))
-                Button(
-                    onClick = { viewModel.runDnsLookup(domainInput, selectedTypes.toList()) },
-                    enabled = !loading && domainInput.isNotBlank(),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("dns_lookup_button")
-                ) {
-                    Icon(Icons.Rounded.Search, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text(if (loading) "Resolving..." else "Run DNS Lookup")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { viewModel.runDnsLookup(domainInput, selectedTypes.toList(), resolverChoice) },
+                        enabled = !loading && domainInput.isNotBlank(),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("dns_lookup_button")
+                    ) {
+                        Icon(Icons.Rounded.Search, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (loading) "Resolving..." else "DNS Lookup")
+                    }
+                    OutlinedButton(
+                        onClick = { viewModel.runWhoisLookup(domainInput) },
+                        enabled = !whoisLoading && domainInput.isNotBlank(),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("whois_lookup_button")
+                    ) {
+                        Text(if (whoisLoading) "Loading..." else "WHOIS / RDAP")
+                    }
                 }
-                if (loading) {
+                if (loading || whoisLoading) {
                     Spacer(Modifier.height(8.dp))
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 }
@@ -359,6 +388,40 @@ fun DnsLookupPanel(viewModel: ToolkitViewModel) {
                             ),
                             color = MaterialTheme.colorScheme.primary
                         )
+                    }
+                }
+            }
+        }
+
+        whoisResult?.let { w ->
+            item {
+                CyberCard {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("WHOIS / RDAP: ${w.query}", style = MaterialTheme.typography.titleMedium)
+                        StatusBadge(
+                            label = if (w.error == null) w.queryType else "ERROR",
+                            status = if (w.error == null) CheckStatus.PASS else CheckStatus.FAIL
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    if (w.error != null) {
+                        Text(w.error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    } else {
+                        if (w.handle.isNotBlank()) KeyValueRow("Handle / Range", w.handle, true)
+                        if (w.name.isNotBlank()) KeyValueRow("Nama / Org", w.name, true)
+                        if (w.registrar.isNotBlank()) KeyValueRow("Registrar", w.registrar, false)
+                        if (w.country.isNotBlank()) KeyValueRow("Negara", w.country, true)
+                        if (w.status.isNotEmpty()) KeyValueRow("Status", w.status.joinToString(", "), false)
+                        if (w.events.isNotEmpty()) {
+                            w.events.forEach { (k, v) -> KeyValueRow(k, v, true) }
+                        }
+                        if (w.nameservers.isNotEmpty()) {
+                            KeyValueRow("Nameservers", w.nameservers.joinToString("\n"), true)
+                        }
                     }
                 }
             }
@@ -456,6 +519,18 @@ fun WifiInfoPanel(viewModel: ToolkitViewModel) {
                 }
             }
 
+            w.securityWarning?.let { warn ->
+                item {
+                    CyberCard(
+                        borderColor = MaterialTheme.colorScheme.error
+                    ) {
+                        StatusBadge(label = "PERINGATAN KEAMANAN WI-FI", status = CheckStatus.FAIL)
+                        Spacer(Modifier.height(6.dp))
+                        Text(warn, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            }
+
             item {
                 CyberCard {
                     Row(
@@ -470,10 +545,11 @@ fun WifiInfoPanel(viewModel: ToolkitViewModel) {
                         StatusBadge(label = w.securityType, status = w.securityRating)
                     }
                     Spacer(Modifier.height(10.dp))
-                    KeyValueRow("Wi-Fi Transport", if (w.isWifiConnected) "Connected" else "Not Active", true)
-                    KeyValueRow("Signal (RSSI)", "${w.rssiDbm} dBm (${w.signalQualityLabel})", true)
-                    KeyValueRow("Frequency / Band", "${w.frequencyMhz} MHz (${w.bandLabel})", true)
-                    KeyValueRow("Standard", w.wifiStandard, true)
+                    KeyValueRow("Wi-Fi Transport", if (w.isWifiConnected) "Terhubung" else "Tidak Aktif", true)
+                    KeyValueRow("Sinyal (RSSI)", "${w.rssiDbm} dBm (${w.signalQualityLabel})", true)
+                    KeyValueRow("Frekuensi / Band", "${w.frequencyMhz} MHz (${w.bandLabel})", true)
+                    KeyValueRow("Channel", if (w.channel > 0) "Ch ${w.channel}" else "Tidak diketahui", true)
+                    KeyValueRow("Standar", w.wifiStandard, true)
                     KeyValueRow("Link Speed", "${w.linkSpeedMbps} Mbps", true)
                     w.txLinkSpeedMbps?.let { KeyValueRow("Tx / Rx Speed", "$it / ${w.rxLinkSpeedMbps ?: 0} Mbps", true) }
                     KeyValueRow("IPv4 / Gateway", "${w.ipv4Address} -> ${w.gateway}", true)
@@ -483,7 +559,7 @@ fun WifiInfoPanel(viewModel: ToolkitViewModel) {
 
             if (w.nearbyAps.isNotEmpty()) {
                 item {
-                    Text("Nearby Wi-Fi Access Points (${w.nearbyAps.size})", style = MaterialTheme.typography.titleMedium)
+                    Text("Access Point Wi-Fi di Sekitar (${w.nearbyAps.size})", style = MaterialTheme.typography.titleMedium)
                 }
                 items(w.nearbyAps) { ap ->
                     CyberCard {
@@ -496,16 +572,15 @@ fun WifiInfoPanel(viewModel: ToolkitViewModel) {
                                 Text(ap.ssid, style = MaterialTheme.typography.titleSmall)
                                 Text(ap.bssid, style = MaterialTheme.typography.labelSmall)
                             }
-                            Text(
-                                text = "${ap.levelDbm} dBm",
-                                style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFamily),
-                                color = MaterialTheme.colorScheme.primary
+                            StatusBadge(
+                                label = ap.securityLabel,
+                                status = if (ap.isWeakSecurity) CheckStatus.FAIL else CheckStatus.PASS
                             )
                         }
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = "${ap.frequencyMhz} MHz • ${ap.capabilities}",
-                            style = MaterialTheme.typography.labelSmall,
+                            text = "${ap.levelDbm} dBm • ${ap.frequencyMhz} MHz • Ch ${if (ap.channel > 0) ap.channel else "-"} • ${ap.capabilities}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }

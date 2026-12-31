@@ -21,6 +21,9 @@ data class NearbyWifiAp(
     val bssid: String,
     val levelDbm: Int,
     val frequencyMhz: Int,
+    val channel: Int,
+    val securityLabel: String,
+    val isWeakSecurity: Boolean,
     val capabilities: String
 )
 
@@ -34,6 +37,7 @@ data class WifiDiagnosticsResult(
     val rssiDbm: Int,
     val signalQualityLabel: String,
     val frequencyMhz: Int,
+    val channel: Int,
     val bandLabel: String,
     val linkSpeedMbps: Int,
     val txLinkSpeedMbps: Int?,
@@ -45,19 +49,23 @@ data class WifiDiagnosticsResult(
     val gateway: String,
     val dnsServers: List<String>,
     val nearbyAps: List<NearbyWifiAp>,
+    val securityWarning: String?,
     val advisoryNote: String
 ) {
     fun toMarkdownReport(): String = buildString {
-        appendLine("## Wi-Fi Security Diagnostics")
-        appendLine("- **Connected**: $isWifiConnected")
+        appendLine("## Audit Keamanan Wi-Fi")
+        appendLine("- **Terhubung Wi-Fi**: $isWifiConnected")
         appendLine("- **SSID**: $ssid | **BSSID**: $bssid")
-        appendLine("- **Security Protocol**: $securityType (${securityRating.name})")
-        appendLine("- **Signal**: ${rssiDbm} dBm ($signalQualityLabel)")
-        appendLine("- **Band / Frequency**: $bandLabel (${frequencyMhz} MHz)")
-        appendLine("- **Standard**: $wifiStandard | **Link Speed**: ${linkSpeedMbps} Mbps")
+        appendLine("- **Keamanan**: $securityType (${securityRating.name})")
+        appendLine("- **Sinyal**: ${rssiDbm} dBm ($signalQualityLabel)")
+        appendLine("- **Band / Frekuensi / Channel**: $bandLabel • ${frequencyMhz} MHz • Channel ${if (channel > 0) channel else "-"}")
+        appendLine("- **Standar**: $wifiStandard | **Link Speed**: ${linkSpeedMbps} Mbps")
         appendLine("- **IPv4**: $ipv4Address | **Gateway**: $gateway")
         appendLine("- **DNS**: ${dnsServers.joinToString(", ").ifBlank { "None" }}")
-        appendLine("- **Advisory**: $advisoryNote")
+        if (!securityWarning.isNullOrBlank()) {
+            appendLine("- **PERINGATAN**: $securityWarning")
+        }
+        appendLine("- **Catatan**: $advisoryNote")
     }
 }
 
@@ -65,6 +73,28 @@ class WifiSecurityEngine(
     private val context: Context,
     private val repository: ToolkitRepository
 ) {
+    companion object {
+        fun frequencyToChannel(freqMhz: Int): Int = when {
+            freqMhz == 2484 -> 14
+            freqMhz in 2412..2472 -> (freqMhz - 2407) / 5
+            freqMhz in 5170..5895 -> (freqMhz - 5000) / 5
+            freqMhz == 5935 -> 2
+            freqMhz in 5955..7115 -> (freqMhz - 5950) / 5
+            else -> 0
+        }
+
+        fun classifyCapabilities(capabilities: String): Pair<String, Boolean> {
+            val upper = capabilities.uppercase()
+            return when {
+                upper.contains("SAE") -> "WPA3" to false
+                upper.contains("WPA2") -> "WPA2" to false
+                upper.contains("WPA") -> "WPA (Lama)" to true
+                upper.contains("WEP") -> "WEP (Rentan!)" to true
+                else -> "Terbuka (Tanpa Sandi!)" to true
+            }
+        }
+    }
+
     fun hasRequiredPermissions(): Boolean {
         val fineLocation = ContextCompat.checkSelfPermission(
             context, Manifest.permission.ACCESS_FINE_LOCATION
@@ -108,7 +138,6 @@ class WifiSecurityEngine(
 
         val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
 
-        // Prefer NetworkCapabilities.transportInfo on API 29+ when available
         val transportWifiInfo: WifiInfo? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             caps?.transportInfo as? WifiInfo
         } else {
@@ -120,6 +149,7 @@ class WifiSecurityEngine(
         val rawBssid = wifiInfo?.bssid ?: "02:00:00:00:00:00"
         val rssi = wifiInfo?.rssi ?: -127
         val freq = wifiInfo?.frequency ?: 0
+        val channel = frequencyToChannel(freq)
         val linkSpeed = wifiInfo?.linkSpeed ?: 0
 
         val txSpeed = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -159,19 +189,24 @@ class WifiSecurityEngine(
             runCatching {
                 wm.scanResults.orEmpty()
                     .sortedByDescending { it.level }
-                    .take(20)
+                    .take(25)
                     .map { sr ->
                         val apSsid = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                             sr.wifiSsid?.toString()?.trim('"')?.ifBlank { "<Hidden SSID>" } ?: "<Hidden SSID>"
                         } else {
                             sr.SSID?.ifBlank { "<Hidden SSID>" } ?: "<Hidden SSID>"
                         }
+                        val apCap = sr.capabilities ?: "Unknown"
+                        val (apSec, isWeak) = classifyCapabilities(apCap)
                         NearbyWifiAp(
                             ssid = apSsid,
                             bssid = sr.BSSID ?: "N/A",
                             levelDbm = sr.level,
                             frequencyMhz = sr.frequency,
-                            capabilities = sr.capabilities ?: "Unknown"
+                            channel = frequencyToChannel(sr.frequency),
+                            securityLabel = apSec,
+                            isWeakSecurity = isWeak,
+                            capabilities = apCap
                         )
                     }
             }.getOrElse {
@@ -183,11 +218,11 @@ class WifiSecurityEngine(
         }
 
         val signalLabel = when {
-            rssi >= -55 -> "Excellent"
-            rssi >= -67 -> "Good"
-            rssi >= -75 -> "Fair"
-            rssi > -120 -> "Weak"
-            else -> "No Signal"
+            rssi >= -55 -> "Sangat Kuat"
+            rssi >= -67 -> "Baik"
+            rssi >= -75 -> "Cukup"
+            rssi > -120 -> "Lemah"
+            else -> "Tidak Ada Sinyal"
         }
 
         val bandLabel = when {
@@ -197,21 +232,30 @@ class WifiSecurityEngine(
             else -> "Unknown"
         }
 
+        val warningMsg = when {
+            !isWifi -> null
+            secLabel.contains("Open", true) || secLabel.contains("Terbuka", true) ->
+                "BAHAYA: Wi-Fi ini TERBUKA tanpa enkripsi! Siapa pun di sekitar dapat menyadap trafik HTTP/DNS. Segera aktifkan WPA2/WPA3 di router atau gunakan VPN tepercaya."
+            secLabel.contains("WEP", true) ->
+                "BAHAYA: Protokol WEP sudah usang dan sangat mudah dipecahkan! Segera ganti keamanan router ke WPA2-AES atau WPA3-SAE."
+            secRating == CheckStatus.WARN ->
+                "PERINGATAN: Protokol keamanan lama ($secLabel) terdeteksi. Disarankan upgrade router ke WPA2/WPA3."
+            else -> null
+        }
+
         val advisory = buildString {
             if (!isWifi) {
-                append("Device is not currently connected via Wi-Fi transport. ")
+                append("Perangkat saat ini tidak terhubung ke jaringan Wi-Fi. ")
             }
             if (!fineGranted || !nearbyGranted) {
-                append("Grant Location & Nearby Wi-Fi permissions for Android 10+ to reveal SSID/BSSID and nearby AP scan results. ")
+                append("Berikan izin Lokasi & Perangkat Wi-Fi di Sekitar (Android 10+) untuk menampilkan SSID, BSSID, dan daftar AP sekitar. ")
             } else if (!locationEnabled) {
-                append("System Location toggle is OFF — Android masks SSID/BSSID until Location is turned on. ")
+                append("Layanan Lokasi sistem sedang MATI — Android menyembunyikan SSID/BSSID sampai Lokasi diaktifkan. ")
             }
-            if (secRating == CheckStatus.FAIL) {
-                append("WARNING: Connected to Open or weak WEP network. Use a trusted VPN.")
-            } else if (secRating == CheckStatus.PASS) {
-                append("Encryption protocol ($secLabel) is strong.")
+            if (secRating == CheckStatus.PASS) {
+                append("Protokol enkripsi ($secLabel) tergolong aman.")
             }
-        }.trim().ifBlank { "Wi-Fi telemetry active." }
+        }.trim().ifBlank { "Telemetri Wi-Fi aktif." }
 
         WifiDiagnosticsResult(
             isWifiConnected = isWifi,
@@ -223,6 +267,7 @@ class WifiSecurityEngine(
             rssiDbm = rssi,
             signalQualityLabel = signalLabel,
             frequencyMhz = freq,
+            channel = channel,
             bandLabel = bandLabel,
             linkSpeedMbps = linkSpeed,
             txLinkSpeedMbps = txSpeed,
@@ -234,6 +279,7 @@ class WifiSecurityEngine(
             gateway = gateway,
             dnsServers = dnsServers,
             nearbyAps = nearbyAps,
+            securityWarning = warningMsg,
             advisoryNote = advisory
         )
     }
@@ -247,8 +293,8 @@ class WifiSecurityEngine(
     ): Pair<String, CheckStatus> {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && wifiInfo != null) {
             return when (wifiInfo.currentSecurityType) {
-                WifiInfo.SECURITY_TYPE_OPEN -> "Open (Unencrypted)" to CheckStatus.FAIL
-                WifiInfo.SECURITY_TYPE_WEP -> "WEP (Deprecated/Broken)" to CheckStatus.FAIL
+                WifiInfo.SECURITY_TYPE_OPEN -> "Open (Tanpa Enkripsi)" to CheckStatus.FAIL
+                WifiInfo.SECURITY_TYPE_WEP -> "WEP (Usang / Rentan)" to CheckStatus.FAIL
                 WifiInfo.SECURITY_TYPE_PSK -> "WPA2-PSK" to CheckStatus.PASS
                 WifiInfo.SECURITY_TYPE_SAE -> "WPA3-SAE" to CheckStatus.PASS
                 WifiInfo.SECURITY_TYPE_EAP, WifiInfo.SECURITY_TYPE_EAP_WPA3_ENTERPRISE,
@@ -257,7 +303,6 @@ class WifiSecurityEngine(
                 else -> "Unknown (${wifiInfo.currentSecurityType})" to CheckStatus.INFO
             }
         }
-        // Fallback for Android 10/11 via matching scan result capabilities if permitted
         val cap = runCatching {
             wm?.scanResults?.firstOrNull { it.BSSID.equals(bssid, ignoreCase = true) }?.capabilities
         }.getOrNull()
@@ -265,11 +310,11 @@ class WifiSecurityEngine(
             return when {
                 cap.contains("SAE") -> "WPA3-SAE" to CheckStatus.PASS
                 cap.contains("WPA2") -> "WPA2" to CheckStatus.PASS
-                cap.contains("WPA") -> "WPA" to CheckStatus.WARN
-                cap.contains("WEP") -> "WEP" to CheckStatus.FAIL
-                else -> "Open / Unencrypted" to CheckStatus.FAIL
+                cap.contains("WPA") -> "WPA (Lama)" to CheckStatus.WARN
+                cap.contains("WEP") -> "WEP (Usang / Rentan)" to CheckStatus.FAIL
+                else -> "Open / Tanpa Enkripsi" to CheckStatus.FAIL
             }
         }
-        return "Protected / Requires API 31+ or Scan Perm" to CheckStatus.INFO
+        return "Perlu API 31+ atau Izin Scan Wi-Fi" to CheckStatus.INFO
     }
 }

@@ -1,10 +1,11 @@
 package com.example.engine.tools
 
 import android.util.Base64
+import java.io.InputStream
 import java.security.MessageDigest
 import java.security.SecureRandom
-import kotlin.math.PI
 import kotlin.math.E
+import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.ln
@@ -14,12 +15,158 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.math.tan
 
+data class FileHashResult(
+    val md5: String,
+    val sha1: String,
+    val sha256: String,
+    val bytesProcessed: Long
+)
+
+data class PasswordStrengthResult(
+    val length: Int,
+    val poolSize: Int,
+    val poolEntropyBits: Double,
+    val shannonEntropyBits: Double,
+    val scorePercent: Int,
+    val label: String,
+    val estimatedCrackTimeOffline: String,
+    val suggestions: List<String>
+)
+
 object MathAndCryptoEngine {
 
     // Real MessageDigest hashing
     fun computeHash(input: String, algorithm: String): String {
         val digest = MessageDigest.getInstance(algorithm).digest(input.toByteArray(Charsets.UTF_8))
         return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    // Real streaming file hashing (MD5, SHA-1, SHA-256) in a single pass
+    fun computeStreamHashes(inputStream: InputStream): FileHashResult {
+        val md5 = MessageDigest.getInstance("MD5")
+        val sha1 = MessageDigest.getInstance("SHA-1")
+        val sha256 = MessageDigest.getInstance("SHA-256")
+        val buffer = ByteArray(16 * 1024)
+        var totalBytes = 0L
+
+        inputStream.use { stream ->
+            while (true) {
+                val read = stream.read(buffer)
+                if (read <= 0) break
+                md5.update(buffer, 0, read)
+                sha1.update(buffer, 0, read)
+                sha256.update(buffer, 0, read)
+                totalBytes += read
+            }
+        }
+
+        return FileHashResult(
+            md5 = md5.digest().joinToString("") { "%02x".format(it) },
+            sha1 = sha1.digest().joinToString("") { "%02x".format(it) },
+            sha256 = sha256.digest().joinToString("") { "%02x".format(it) },
+            bytesProcessed = totalBytes
+        )
+    }
+
+    // Real entropy-based password strength analyzer (defensive tool only)
+    fun analyzePasswordStrength(password: String): PasswordStrengthResult {
+        if (password.isEmpty()) {
+            return PasswordStrengthResult(
+                length = 0,
+                poolSize = 0,
+                poolEntropyBits = 0.0,
+                shannonEntropyBits = 0.0,
+                scorePercent = 0,
+                label = "Kosong",
+                estimatedCrackTimeOffline = "Instan",
+                suggestions = listOf("Masukkan password untuk menghitung entropi.")
+            )
+        }
+
+        val hasLower = password.any { it.isLowerCase() }
+        val hasUpper = password.any { it.isUpperCase() }
+        val hasDigit = password.any { it.isDigit() }
+        val hasSymbol = password.any { !it.isLetterOrDigit() }
+
+        var pool = 0
+        if (hasLower) pool += 26
+        if (hasUpper) pool += 26
+        if (hasDigit) pool += 10
+        if (hasSymbol) pool += 33
+        if (pool == 0) pool = 26
+
+        val log2 = { x: Double -> ln(x) / ln(2.0) }
+        val poolEntropy = password.length * log2(pool.toDouble())
+
+        val freq = password.groupingBy { it }.eachCount()
+        var shannonPerChar = 0.0
+        val lenD = password.length.toDouble()
+        freq.values.forEach { count ->
+            val p = count / lenD
+            shannonPerChar -= p * log2(p)
+        }
+        val shannonTotal = shannonPerChar * lenD
+
+        val tips = mutableListOf<String>()
+        if (password.length < 12) tips += "Gunakan minimal 12–16 karakter."
+        if (!hasUpper) tips += "Tambahkan huruf kapital (A-Z)."
+        if (!hasLower) tips += "Tambahkan huruf kecil (a-z)."
+        if (!hasDigit) tips += "Tambahkan angka (0-9)."
+        if (!hasSymbol) tips += "Tambahkan simbol (!@#\$% dll.)."
+
+        val hasRepeat = Regex("(.)\\1{2,}").containsMatchIn(password)
+        val penalty = if (hasRepeat) {
+            tips += "Hindari karakter berulang berurutan (mis. 'aaa', '111')."
+            10.0
+        } else 0.0
+
+        val lower = password.lowercase()
+        val hasCommonSeq = listOf("1234", "abcd", "qwerty", "password", "admin", "letmein").any { it in lower }
+        val seqPenalty = if (hasCommonSeq) {
+            tips += "Hindari pola umum seperti '1234', 'qwerty', atau 'password'."
+            18.0
+        } else 0.0
+
+        val effectiveEntropy = (minOf(poolEntropy, shannonTotal * 1.35) - penalty - seqPenalty).coerceAtLeast(0.0)
+        val score = ((effectiveEntropy / 96.0) * 100.0).toInt().coerceIn(0, 100)
+
+        val label = when {
+            effectiveEntropy < 28 -> "Sangat Lemah"
+            effectiveEntropy < 40 -> "Lemah"
+            effectiveEntropy < 60 -> "Sedang"
+            effectiveEntropy < 80 -> "Kuat"
+            else -> "Sangat Kuat"
+        }
+
+        // Offline fast hash estimate at 10^10 guesses/sec (worst-case conservative estimate)
+        val seconds = if (effectiveEntropy >= 100.0) Double.MAX_VALUE
+        else 2.0.pow(effectiveEntropy - 1.0) / 1e10
+        val crackTime = formatDuration(seconds)
+
+        if (tips.isEmpty()) tips += "Kombinasi dan entropi password sudah sangat baik."
+
+        return PasswordStrengthResult(
+            length = password.length,
+            poolSize = pool,
+            poolEntropyBits = poolEntropy,
+            shannonEntropyBits = shannonTotal,
+            scorePercent = score,
+            label = label,
+            estimatedCrackTimeOffline = crackTime,
+            suggestions = tips
+        )
+    }
+
+    private fun formatDuration(seconds: Double): String = when {
+        seconds < 1.0 -> "< 1 detik"
+        seconds < 60.0 -> "${seconds.toInt()} detik"
+        seconds < 3600.0 -> "${(seconds / 60).toInt()} menit"
+        seconds < 86400.0 -> "${(seconds / 3600).toInt()} jam"
+        seconds < 31_536_000.0 -> "${(seconds / 86400).toInt()} hari"
+        seconds < 31_536_000.0 * 1_000 -> "${(seconds / 31_536_000.0).toInt()} tahun"
+        seconds < 31_536_000.0 * 1_000_000 -> "${(seconds / (31_536_000.0 * 1_000)).toInt()} ribu tahun"
+        seconds < 31_536_000.0 * 1_000_000_000 -> "${(seconds / (31_536_000.0 * 1_000_000)).toInt()} juta tahun"
+        else -> "> 1 miliar tahun"
     }
 
     // Real Base64 encode/decode (uses java.util.Base64 fallback or android.util.Base64 safely)

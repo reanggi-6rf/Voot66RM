@@ -17,6 +17,7 @@ import com.example.engine.security.NetLabEngine
 import com.example.engine.security.NetworkDiagnosticsEngine
 import com.example.engine.security.PortCheckerEngine
 import com.example.engine.security.UrlSecurityChecker
+import com.example.engine.security.WhoisLookupEngine
 import com.example.engine.security.WifiSecurityEngine
 import com.example.engine.server.MiniHttpServer
 import com.example.engine.server.SocketChatClient
@@ -37,6 +38,7 @@ class AppContainer(context: Context) {
     val appAnalyzer = AppSecurityAnalyzer(appContext, repository)
     val lanScanner = LocalNetworkScanner(appContext, repository)
     val netLabEngine = NetLabEngine(repository)
+    val whoisEngine = WhoisLookupEngine(repository)
 
     val linuxEngine = LinuxWorkspaceEngine(
         context = appContext,
@@ -45,7 +47,9 @@ class AppContainer(context: Context) {
         networkEngine = networkEngine,
         wifiEngine = wifiEngine,
         portEngine = portEngine,
-        urlChecker = urlChecker
+        urlChecker = urlChecker,
+        netLabEngine = netLabEngine,
+        whoisEngine = whoisEngine
     )
 
     val fileManager = WorkspaceFileManager(appContext, repository)

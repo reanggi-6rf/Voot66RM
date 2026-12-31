@@ -73,7 +73,7 @@ fun ReportsAndHistoryPanel(viewModel: ToolkitViewModel) {
     var inspectedRecord by remember { mutableStateOf<ScanRecordEntity?>(null) }
 
     val createDocumentLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("text/plain")
+        contract = ActivityResultContracts.CreateDocument("*/*")
     ) { uri ->
         if (uri != null) {
             val chosen = scanHistory.filter { it.id in selectedIds }
@@ -181,10 +181,20 @@ fun ReportsAndHistoryPanel(viewModel: ToolkitViewModel) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Scan History (${scanHistory.size})", style = MaterialTheme.typography.titleMedium)
+                Text("Riwayat Audit (${scanHistory.size})", style = MaterialTheme.typography.titleMedium)
                 if (scanHistory.isNotEmpty()) {
-                    TextButton(onClick = { viewModel.clearScanHistory() }) {
-                        Text("Clear History")
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(
+                            onClick = {
+                                selectedIds = if (selectedIds.size == scanHistory.size) emptySet()
+                                else scanHistory.map { it.id }.toSet()
+                            }
+                        ) {
+                            Text(if (selectedIds.size == scanHistory.size) "Batal Semua" else "Pilih Semua")
+                        }
+                        TextButton(onClick = { viewModel.clearScanHistory() }) {
+                            Text("Hapus")
+                        }
                     }
                 }
             }

@@ -32,25 +32,30 @@ data class AnalyzedAppInfo(
     val usesCleartextTraffic: Boolean,
     val exportedUnprotectedCount: Int,
     val dangerousPermissions: List<String>,
+    val grantedDangerousPermissions: List<String> = emptyList(),
     val signingSha256: String,
     val riskScore: Int,
     val riskLevel: String, // LOW, MEDIUM, HIGH
     val findings: List<AppSecurityFinding>
 ) {
     fun toMarkdownReport(): String = buildString {
-        appendLine("## Android App Security Analysis: $appName")
+        appendLine("## Analisis Keamanan Aplikasi Android: $appName")
         appendLine("- **Package**: `$packageName`")
-        appendLine("- **Version**: $versionName ($versionCode)")
-        appendLine("- **SDKs**: targetSdk=$targetSdk, minSdk=$minSdk")
-        appendLine("- **Risk Level**: $riskLevel (Score: $riskScore/100)")
+        appendLine("- **Versi**: $versionName ($versionCode)")
+        appendLine("- **SDK**: targetSdk=$targetSdk, minSdk=$minSdk")
+        appendLine("- **Tingkat Risiko**: $riskLevel (Skor: $riskScore/100)")
+        appendLine("- **Tipe**: ${if (isSystemApp) "Aplikasi Sistem" else "Aplikasi Pengguna"}")
         appendLine("- **Signing SHA-256**: `$signingSha256`")
         appendLine("- **Debuggable**: $isDebuggable | **AllowBackup**: $allowsBackup | **Cleartext**: $usesCleartextTraffic")
-        appendLine("- **Unprotected Exported Components**: $exportedUnprotectedCount")
+        appendLine("- **Komponen Exported Tanpa Izin**: $exportedUnprotectedCount")
         if (dangerousPermissions.isNotEmpty()) {
-            appendLine("- **Sensitive Permissions (${dangerousPermissions.size})**: ${dangerousPermissions.joinToString(", ")}")
+            appendLine("- **Izin Sensitif Diminta (${dangerousPermissions.size})**: ${dangerousPermissions.joinToString(", ")}")
+        }
+        if (grantedDangerousPermissions.isNotEmpty()) {
+            appendLine("- **Izin Sensitif Aktif/Diberikan (${grantedDangerousPermissions.size})**: ${grantedDangerousPermissions.joinToString(", ")}")
         }
         appendLine()
-        appendLine("### Security Findings")
+        appendLine("### Temuan Keamanan")
         findings.forEach {
             appendLine("- **[${it.severity.name}] ${it.title}**: ${it.detail}")
         }
@@ -65,16 +70,27 @@ class AppSecurityAnalyzer(
         "android.permission.CAMERA",
         "android.permission.RECORD_AUDIO",
         "android.permission.ACCESS_FINE_LOCATION",
+        "android.permission.ACCESS_COARSE_LOCATION",
         "android.permission.ACCESS_BACKGROUND_LOCATION",
         "android.permission.READ_CONTACTS",
+        "android.permission.WRITE_CONTACTS",
         "android.permission.READ_SMS",
         "android.permission.RECEIVE_SMS",
+        "android.permission.SEND_SMS",
         "android.permission.READ_CALL_LOG",
         "android.permission.READ_PHONE_STATE",
+        "android.permission.CALL_PHONE",
         "android.permission.READ_EXTERNAL_STORAGE",
         "android.permission.WRITE_EXTERNAL_STORAGE",
+        "android.permission.MANAGE_EXTERNAL_STORAGE",
+        "android.permission.READ_MEDIA_IMAGES",
+        "android.permission.READ_MEDIA_VIDEO",
         "android.permission.SYSTEM_ALERT_WINDOW",
-        "android.permission.REQUEST_INSTALL_PACKAGES"
+        "android.permission.REQUEST_INSTALL_PACKAGES",
+        "android.permission.POST_NOTIFICATIONS",
+        "android.permission.NEARBY_WIFI_DEVICES",
+        "android.permission.BLUETOOTH_CONNECT",
+        "android.permission.BIND_ACCESSIBILITY_SERVICE"
     )
 
     suspend fun analyzeVisibleApps(): List<AnalyzedAppInfo> = withContext(Dispatchers.IO) {
@@ -115,7 +131,7 @@ class AppSecurityAnalyzer(
                 tempFile.outputStream().use { output ->
                     input.copyTo(output)
                 }
-            } ?: error("Cannot open selected APK file")
+            } ?: error("Tidak dapat membuka file APK yang dipilih")
 
             val flags = buildPackageFlags()
             val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -123,7 +139,7 @@ class AppSecurityAnalyzer(
             } else {
                 @Suppress("DEPRECATION")
                 pm.getPackageArchiveInfo(tempFile.absolutePath, flags)
-            } ?: error("Invalid or corrupted APK archive")
+            } ?: error("Arsip APK tidak valid atau rusak")
 
             pkgInfo.applicationInfo?.apply {
                 sourceDir = tempFile.absolutePath
@@ -187,9 +203,20 @@ class AppSecurityAnalyzer(
             }
         }
 
-        val requestedPerms = pkgInfo.requestedPermissions?.toList().orEmpty()
-        val dangerous = requestedPerms.filter { it in sensitivePermissions }
-            .map { it.substringAfterLast(".") }
+        val reqPerms = pkgInfo.requestedPermissions.orEmpty()
+        val reqFlags = pkgInfo.requestedPermissionsFlags
+        val dangerous = mutableListOf<String>()
+        val grantedDangerous = mutableListOf<String>()
+
+        reqPerms.forEachIndexed { idx, perm ->
+            if (perm in sensitivePermissions) {
+                val short = perm.substringAfterLast(".")
+                dangerous += short
+                val isGranted = reqFlags != null && idx < reqFlags.size &&
+                    (reqFlags[idx] and PackageInfo.REQUESTED_PERMISSION_GRANTED) != 0
+                if (isGranted) grantedDangerous += short
+            }
+        }
 
         val sha256 = extractSigningSha256(pkgInfo)
 
@@ -198,35 +225,38 @@ class AppSecurityAnalyzer(
 
         if (isDebuggable) {
             riskScore += 35
-            findings += AppSecurityFinding("Debuggable Flag Enabled", CheckStatus.FAIL, "App permits JDWP debugger attachment and memory inspection.")
+            findings += AppSecurityFinding("Flag Debuggable Aktif", CheckStatus.FAIL, "Aplikasi mengizinkan debugger JDWP menempel dan memeriksa memori.")
         }
         if (usesCleartext) {
             riskScore += 20
-            findings += AppSecurityFinding("Cleartext HTTP Permitted", CheckStatus.WARN, "FLAG_USES_CLEARTEXT_TRAFFIC is enabled in manifest.")
+            findings += AppSecurityFinding("Trafik HTTP Polos Diizinkan", CheckStatus.WARN, "FLAG_USES_CLEARTEXT_TRAFFIC aktif di manifest.")
         }
         if (allowsBackup) {
             riskScore += 12
-            findings += AppSecurityFinding("ADB/Cloud Backup Enabled", CheckStatus.WARN, "allowBackup=true may expose app sandbox data via backup.")
+            findings += AppSecurityFinding("Backup ADB/Cloud Diizinkan", CheckStatus.WARN, "allowBackup=true dapat mengekspos data internal lewat backup.")
         }
         if (targetSdk in 1..28) {
             riskScore += 15
-            findings += AppSecurityFinding("Outdated Target SDK ($targetSdk)", CheckStatus.WARN, "Targets older Android API level missing modern runtime hardening.")
+            findings += AppSecurityFinding("Target SDK Lama ($targetSdk)", CheckStatus.WARN, "Menargetkan API Android lawas tanpa proteksi runtime modern.")
         }
         if (unprotectedExported > 2) {
             riskScore += 15
-            findings += AppSecurityFinding("Multiple Exported Components ($unprotectedExported)", CheckStatus.WARN, "Exported components without permission guards increase IPC attack surface.")
+            findings += AppSecurityFinding("Banyak Komponen Exported ($unprotectedExported)", CheckStatus.WARN, "Komponen exported tanpa izin khusus memperluas permukaan serangan IPC.")
         } else if (unprotectedExported > 0) {
-            findings += AppSecurityFinding("Exported Components ($unprotectedExported)", CheckStatus.INFO, "Includes launcher or public intent components without custom permission.")
+            findings += AppSecurityFinding("Komponen Exported ($unprotectedExported)", CheckStatus.INFO, "Mencakup launcher atau komponen publik tanpa permission khusus.")
         }
-        if (dangerous.size >= 4) {
-            riskScore += 15
-            findings += AppSecurityFinding("High Sensitive Permission Footprint (${dangerous.size})", CheckStatus.WARN, dangerous.joinToString(", "))
+        if (grantedDangerous.size >= 4) {
+            riskScore += 20
+            findings += AppSecurityFinding("Banyak Izin Sensitif Aktif (${grantedDangerous.size})", CheckStatus.WARN, grantedDangerous.joinToString(", "))
+        } else if (dangerous.size >= 4) {
+            riskScore += 12
+            findings += AppSecurityFinding("Banyak Izin Sensitif Diminta (${dangerous.size})", CheckStatus.WARN, dangerous.joinToString(", "))
         } else if (dangerous.isNotEmpty()) {
-            findings += AppSecurityFinding("Sensitive Permissions (${dangerous.size})", CheckStatus.INFO, dangerous.joinToString(", "))
+            findings += AppSecurityFinding("Izin Sensitif (${dangerous.size})", CheckStatus.INFO, dangerous.joinToString(", "))
         }
 
         if (findings.none { it.severity == CheckStatus.FAIL || it.severity == CheckStatus.WARN }) {
-            findings += AppSecurityFinding("Hardened Manifest Baseline", CheckStatus.PASS, "No debuggable, cleartext, or backup flags detected.")
+            findings += AppSecurityFinding("Konfigurasi Dasar Aman", CheckStatus.PASS, "Tidak ditemukan flag debuggable, cleartext, atau risiko izin tinggi.")
         }
 
         riskScore = riskScore.coerceIn(0, 100)
@@ -248,7 +278,8 @@ class AppSecurityAnalyzer(
             allowsBackup = allowsBackup,
             usesCleartextTraffic = usesCleartext,
             exportedUnprotectedCount = unprotectedExported,
-            dangerousPermissions = dangerous,
+            dangerousPermissions = dangerous.distinct(),
+            grantedDangerousPermissions = grantedDangerous.distinct(),
             signingSha256 = sha256,
             riskScore = riskScore,
             riskLevel = riskLevel,
@@ -263,11 +294,11 @@ class AppSecurityAnalyzer(
                 ?: pkgInfo.signingInfo?.signingCertificateHistory?.firstOrNull()?.toByteArray()
         } else {
             pkgInfo.signatures?.firstOrNull()?.toByteArray()
-        } ?: return "Unavailable"
+        } ?: return "Tidak tersedia"
 
         return runCatching {
             val digest = MessageDigest.getInstance("SHA-256").digest(certBytes)
             digest.joinToString(":") { "%02X".format(it) }.take(35) + "..."
-        }.getOrDefault("Unavailable")
+        }.getOrDefault("Tidak tersedia")
     }
 }

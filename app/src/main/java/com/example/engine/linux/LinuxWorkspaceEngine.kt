@@ -5,9 +5,11 @@ import android.os.Build
 import android.system.Os
 import com.example.data.local.ToolkitRepository
 import com.example.engine.security.DeviceSecurityAuditor
+import com.example.engine.security.NetLabEngine
 import com.example.engine.security.NetworkDiagnosticsEngine
 import com.example.engine.security.PortCheckerEngine
 import com.example.engine.security.UrlSecurityChecker
+import com.example.engine.security.WhoisLookupEngine
 import com.example.engine.security.WifiSecurityEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -56,7 +58,9 @@ class LinuxWorkspaceEngine(
     private val networkEngine: NetworkDiagnosticsEngine,
     private val wifiEngine: WifiSecurityEngine,
     private val portEngine: PortCheckerEngine,
-    private val urlChecker: UrlSecurityChecker
+    private val urlChecker: UrlSecurityChecker,
+    private val netLabEngine: NetLabEngine,
+    private val whoisEngine: WhoisLookupEngine
 ) {
     val rootWorkspaceDir: File = File(context.filesDir, "linux_env")
     val homeDir: File = File(rootWorkspaceDir, "home")
@@ -277,17 +281,19 @@ class LinuxWorkspaceEngine(
                             "Built-in Security & Workspace Commands:",
                             "  help                    Show this command reference",
                             "  tools                   List detected Linux/Toybox binaries",
-                            "  sysinfo                 Run real device & OS security summary",
-                            "  netinfo                 Inspect active network interfaces & DNS",
-                            "  wifi                    Inspect active Wi-Fi telemetry",
-                            "  dns <domain>            Real DNS + DoH lookup",
-                            "  urlcheck <url>          Inspect HTTPS TLS cert & security headers",
-                            "  portcheck <host> [list] TCP port probe on authorized target",
-                            "  cd <dir> | pwd | env    Change/print directory or environment",
-                            "  export KEY=VAL          Set session environment variable",
-                            "  clear                   Clear terminal output",
-                            "POSIX / Android Shell Commands:",
-                            "  ls, cat, uname -a, id, df -h, ps, ping -c 2 <host>, getprop, sh <script>"
+                            "  sysinfo                 Audit keamanan perangkat & OS asli",
+                            "  netinfo                 Info interface jaringan, IP, DNS & VPN",
+                            "  wifi                    Audit Wi-Fi (SSID, BSSID, channel, keamanan)",
+                            "  ping <host>             Ping ICMP asli (4 paket) / fallback reachable",
+                            "  dns <domain>            DNS lookup asli + DoH (A/AAAA/MX/TXT/CNAME)",
+                            "  whois <domain|ip>       WHOIS/RDAP lookup via API HTTPS resmi",
+                            "  urlcheck <url>          Audit sertifikat TLS & HTTP security headers",
+                            "  portcheck <host> [list] Cek port TCP (hanya perangkat/jaringan sendiri)",
+                            "  cd <dir> | pwd | env    Pindah folder / lihat env",
+                            "  export KEY=VAL          Atur variabel environment sesi",
+                            "  clear                   Bersihkan layar terminal",
+                            "Perintah POSIX / Android Shell:",
+                            "  ls, cat, uname -a, id, df -h, ps, getprop, sh <script>"
                         ),
                         LineKind.SYSTEM
                     )
@@ -346,11 +352,33 @@ class LinuxWorkspaceEngine(
                     val res = wifiEngine.inspectWifi()
                     appendLine(sessionId, res.toMarkdownReport(), LineKind.STDOUT)
                 }
+                "ping" -> {
+                    if (tokens.size == 2 && !tokens[1].startsWith("-")) {
+                        val res = netLabEngine.runPing(tokens[1], count = 4)
+                        appendLine(sessionId, "[${res.methodUsed}] (${res.latencyMs}ms)", LineKind.SYSTEM)
+                        appendLine(sessionId, res.output, if (res.exitCode == 0) LineKind.STDOUT else LineKind.STDERR)
+                        exitCode = res.exitCode
+                    } else {
+                        exitCode = runNativeShellCommand(sessionId, cmd, session.workingDir, session.envVars)
+                    }
+                }
+                "whois" -> {
+                    val target = tokens.getOrNull(1)
+                    if (target.isNullOrBlank()) {
+                        exitCode = 1
+                        appendLine(sessionId, "Penggunaan: whois <domain atau IP>", LineKind.STDERR)
+                    } else {
+                        appendLine(sessionId, "Mengambil data WHOIS/RDAP asli untuk $target...", LineKind.SYSTEM)
+                        val res = whoisEngine.lookup(target)
+                        appendLine(sessionId, res.toMarkdownReport(), if (res.error == null) LineKind.STDOUT else LineKind.STDERR)
+                        if (res.error != null) exitCode = 1
+                    }
+                }
                 "dns" -> {
                     val domain = tokens.getOrNull(1)
                     if (domain.isNullOrBlank()) {
                         exitCode = 1
-                        appendLine(sessionId, "Usage: dns <domain>", LineKind.STDERR)
+                        appendLine(sessionId, "Penggunaan: dns <domain>", LineKind.STDERR)
                     } else {
                         val res = networkEngine.lookupDns(domain)
                         appendLine(sessionId, res.toMarkdownReport(), if (res.error == null) LineKind.STDOUT else LineKind.STDERR)
@@ -361,7 +389,7 @@ class LinuxWorkspaceEngine(
                     val targetUrl = tokens.getOrNull(1)
                     if (targetUrl.isNullOrBlank()) {
                         exitCode = 1
-                        appendLine(sessionId, "Usage: urlcheck <https://example.com>", LineKind.STDERR)
+                        appendLine(sessionId, "Penggunaan: urlcheck <https://example.com>", LineKind.STDERR)
                     } else {
                         val res = urlChecker.inspectUrl(targetUrl)
                         appendLine(sessionId, res.toMarkdownReport(), if (res.error == null) LineKind.STDOUT else LineKind.STDERR)
@@ -372,8 +400,9 @@ class LinuxWorkspaceEngine(
                     val host = tokens.getOrNull(1)
                     if (host.isNullOrBlank()) {
                         exitCode = 1
-                        appendLine(sessionId, "Usage: portcheck <authorized_host> [ports e.g. 22,80,443]", LineKind.STDERR)
+                        appendLine(sessionId, "Penggunaan: portcheck <host_milik_sendiri> [port, mis. 22,80,443]", LineKind.STDERR)
                     } else {
+                        appendLine(sessionId, "Peringatan: Gunakan portcheck hanya pada perangkat/jaringan milik sendiri atau berizin.", LineKind.SYSTEM)
                         val portSpec = tokens.getOrNull(2) ?: "common"
                         val ports = PortCheckerEngine.parsePortSpec(portSpec)
                         portEngine.scanPorts(host, ports, 600).collect { prog ->

@@ -258,7 +258,7 @@ fun TerminalScreen(
 
         // Quick Command & Favorite Commands Chips
         val favorites by viewModel.favoriteCommands.collectAsStateWithLifecycle()
-        val quickCmds = listOf("help", "tools", "uname -a", "id", "ls -la", "sysinfo", "netinfo", "dns example.com")
+        val quickCmds = listOf("help", "sysinfo", "netinfo", "ping 8.8.8.8", "dns example.com", "whois example.com", "portcheck 127.0.0.1 80,443,8080", "wifi", "tools", "ls -la")
         Row(
             modifier = Modifier
                 .fillMaxWidth()
