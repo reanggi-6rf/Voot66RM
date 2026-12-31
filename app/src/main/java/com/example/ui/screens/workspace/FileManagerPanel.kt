@@ -19,16 +19,24 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Android
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.FolderZip
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.NoteAdd
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Unarchive
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -46,13 +54,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.engine.files.WorkspaceFileItem
 import com.example.ui.ToolkitViewModel
+import com.example.ui.components.CodeEditorDialog
 import com.example.ui.components.CyberCard
 import com.example.ui.components.CyberSectionHeader
-import com.example.ui.components.KeyValueRow
 import com.example.ui.theme.JetBrainsMonoFamily
 import java.io.File
 import java.text.SimpleDateFormat
@@ -60,10 +67,15 @@ import java.util.Date
 import java.util.Locale
 
 @Composable
-fun FileManagerPanel(viewModel: ToolkitViewModel) {
+fun FileManagerPanel(
+    viewModel: ToolkitViewModel,
+    onOpenBrowserUrl: (String) -> Unit = {},
+    onOpenJsRunner: (String) -> Unit = {}
+) {
     val currentDir by viewModel.currentDirPath.collectAsStateWithLifecycle()
     val files by viewModel.files.collectAsStateWithLifecycle()
     val inspected by viewModel.inspectedFile.collectAsStateWithLifecycle()
+    val clipboardPath by viewModel.clipboardPath.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
     var showNewFolderDialog by remember { mutableStateOf(false) }
@@ -85,15 +97,29 @@ fun FileManagerPanel(viewModel: ToolkitViewModel) {
         item {
             CyberCard {
                 CyberSectionHeader(
-                    title = "Workspace File Manager",
+                    title = "File Manager & Archive",
                     subtitle = currentDir,
                     icon = Icons.Rounded.Folder,
                     trailing = {
-                        IconButton(
-                            onClick = { viewModel.navigateUpDirectory() },
-                            modifier = Modifier.testTag("files_up_button")
-                        ) {
-                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Up directory")
+                        Row {
+                            if (clipboardPath != null) {
+                                IconButton(
+                                    onClick = { viewModel.pasteClipboardHere() },
+                                    modifier = Modifier.testTag("files_paste_button")
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.ContentPaste,
+                                        contentDescription = "Paste copied item",
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+                            IconButton(
+                                onClick = { viewModel.navigateUpDirectory() },
+                                modifier = Modifier.testTag("files_up_button")
+                            ) {
+                                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Up directory")
+                            }
                         }
                     }
                 )
@@ -144,6 +170,14 @@ fun FileManagerPanel(viewModel: ToolkitViewModel) {
                         Text("Import")
                     }
                 }
+                if (clipboardPath != null) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "Clipboard: ${File(clipboardPath!!).name} — pindah folder lalu tekan Paste",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
             }
         }
 
@@ -151,7 +185,7 @@ fun FileManagerPanel(viewModel: ToolkitViewModel) {
             item {
                 CyberCard {
                     Text(
-                        text = "Directory is empty. Create a file/script or import an external file.",
+                        text = "Folder kosong. Buat file/skrip, impor file, atau gunakan fitur Clone Git / Downloader.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -160,26 +194,54 @@ fun FileManagerPanel(viewModel: ToolkitViewModel) {
         } else {
             val sdf = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US)
             items(files, key = { it.path }) { item ->
+                val ext = item.name.substringAfterLast('.', "").lowercase()
+                var menuExpanded by remember { mutableStateOf(false) }
+
                 CyberCard(
                     onClick = {
-                        if (item.isDirectory) viewModel.navigateToDirectory(item.path)
-                        else viewModel.inspectFile(item.path)
+                        when {
+                            item.isDirectory -> viewModel.navigateToDirectory(item.path)
+                            ext == "zip" -> viewModel.unzipFileItem(item.path)
+                            ext == "apk" -> {
+                                if (!viewModel.container.fileManager.canInstallApks()) {
+                                    viewModel.container.fileManager.createInstallUnknownAppsSettingsIntent()?.let {
+                                        context.startActivity(it)
+                                    }
+                                    viewModel.emitToast("Izinkan 'Install unknown apps' untuk Hacker Toolkit lalu coba lagi.")
+                                } else {
+                                    viewModel.container.fileManager.createInstallApkIntent(File(item.path))
+                                        .onSuccess { context.startActivity(it) }
+                                        .onFailure { viewModel.emitToast("Gagal buka installer: ${it.message}") }
+                                }
+                            }
+                            else -> viewModel.inspectFile(item.path)
+                        }
                     }
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        val icon = when {
+                            item.isDirectory -> Icons.Rounded.Folder
+                            ext == "zip" -> Icons.Rounded.FolderZip
+                            ext == "apk" -> Icons.Rounded.Android
+                            else -> Icons.Rounded.Description
+                        }
                         Icon(
-                            imageVector = if (item.isDirectory) Icons.Rounded.Folder else Icons.Rounded.Description,
+                            imageVector = icon,
                             contentDescription = null,
-                            tint = if (item.isDirectory) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary
+                            tint = when {
+                                item.isDirectory -> MaterialTheme.colorScheme.primary
+                                ext == "apk" -> MaterialTheme.colorScheme.secondary
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            }
                         )
                         Spacer(Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(item.name, style = MaterialTheme.typography.titleSmall)
                             val meta = if (item.isDirectory) {
-                                "${item.permissions} • ${item.childCount} item(s)"
+                                "${item.permissions} • ${item.childCount} item"
                             } else {
                                 "${item.permissions} • ${formatBytes(item.sizeBytes)} • ${sdf.format(Date(item.lastModified))}"
                             }
@@ -189,30 +251,86 @@ fun FileManagerPanel(viewModel: ToolkitViewModel) {
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        if (!item.isDirectory) {
-                            IconButton(onClick = {
-                                runCatching {
-                                    val uri = FileProvider.getUriForFile(
-                                        context,
-                                        "${context.packageName}.fileprovider",
-                                        File(item.path)
-                                    )
-                                    val send = Intent(Intent.ACTION_SEND).apply {
-                                        type = "*/*"
-                                        putExtra(Intent.EXTRA_STREAM, uri)
-                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+
+                        IconButton(onClick = { menuExpanded = true }) {
+                            Icon(Icons.Rounded.MoreVert, contentDescription = "Opsi file")
+                        }
+                        DropdownMenu(
+                            expanded = menuExpanded,
+                            onDismissRequest = { menuExpanded = false }
+                        ) {
+                            if (!item.isDirectory) {
+                                DropdownMenuItem(
+                                    text = { Text("Buka di Editor") },
+                                    leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
+                                    onClick = {
+                                        menuExpanded = false
+                                        viewModel.inspectFile(item.path)
                                     }
-                                    context.startActivity(Intent.createChooser(send, "Share ${item.name}"))
-                                }
-                            }) {
-                                Icon(Icons.Rounded.Share, contentDescription = "Share file")
+                                )
                             }
-                        }
-                        IconButton(onClick = { renameTarget = item }) {
-                            Icon(Icons.Rounded.Edit, contentDescription = "Rename")
-                        }
-                        IconButton(onClick = { deleteTarget = item }) {
-                            Icon(Icons.Rounded.Delete, contentDescription = "Delete")
+                            DropdownMenuItem(
+                                text = { Text("Copy") },
+                                leadingIcon = { Icon(Icons.Rounded.ContentCopy, contentDescription = null) },
+                                onClick = {
+                                    menuExpanded = false
+                                    viewModel.copyToClipboard(item.path)
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Rename") },
+                                leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
+                                onClick = {
+                                    menuExpanded = false
+                                    renameTarget = item
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Compress (.zip)") },
+                                leadingIcon = { Icon(Icons.Rounded.FolderZip, contentDescription = null) },
+                                onClick = {
+                                    menuExpanded = false
+                                    viewModel.zipFileItem(item.path)
+                                }
+                            )
+                            if (ext == "zip" && !item.isDirectory) {
+                                DropdownMenuItem(
+                                    text = { Text("Extract ZIP") },
+                                    leadingIcon = { Icon(Icons.Rounded.Unarchive, contentDescription = null) },
+                                    onClick = {
+                                        menuExpanded = false
+                                        viewModel.unzipFileItem(item.path)
+                                    }
+                                )
+                            }
+                            if (!item.isDirectory) {
+                                DropdownMenuItem(
+                                    text = { Text("Share") },
+                                    leadingIcon = { Icon(Icons.Rounded.Share, contentDescription = null) },
+                                    onClick = {
+                                        menuExpanded = false
+                                        runCatching {
+                                            val uri = viewModel.container.fileManager.getUriForFile(File(item.path))
+                                            val send = Intent(Intent.ACTION_SEND).apply {
+                                                type = "*/*"
+                                                putExtra(Intent.EXTRA_STREAM, uri)
+                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                            }
+                                            context.startActivity(Intent.createChooser(send, "Share ${item.name}"))
+                                        }.onFailure {
+                                            viewModel.emitToast("Share gagal: ${it.message}")
+                                        }
+                                    }
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = { Text("Hapus") },
+                                leadingIcon = { Icon(Icons.Rounded.Delete, contentDescription = null) },
+                                onClick = {
+                                    menuExpanded = false
+                                    deleteTarget = item
+                                }
+                            )
                         }
                     }
                 }
@@ -224,12 +342,12 @@ fun FileManagerPanel(viewModel: ToolkitViewModel) {
         var name by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { showNewFolderDialog = false },
-            title = { Text("Create Folder") },
+            title = { Text("Buat Folder Baru") },
             text = {
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
-                    label = { Text("Folder Name") },
+                    label = { Text("Nama Folder") },
                     singleLine = true
                 )
             },
@@ -237,32 +355,32 @@ fun FileManagerPanel(viewModel: ToolkitViewModel) {
                 TextButton(onClick = {
                     viewModel.createFolder(name)
                     showNewFolderDialog = false
-                }) { Text("Create") }
+                }) { Text("Buat") }
             },
             dismissButton = {
-                TextButton(onClick = { showNewFolderDialog = false }) { Text("Cancel") }
+                TextButton(onClick = { showNewFolderDialog = false }) { Text("Batal") }
             }
         )
     }
 
     if (showNewFileDialog) {
-        var name by remember { mutableStateOf("note.txt") }
+        var name by remember { mutableStateOf("script.py") }
         var body by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { showNewFileDialog = false },
-            title = { Text("Create File / Script") },
+            title = { Text("Buat File / Kode") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = name,
                         onValueChange = { name = it },
-                        label = { Text("Filename (e.g. audit.sh)") },
+                        label = { Text("Nama file (.txt .py .html .kt .json .js .sh)") },
                         singleLine = true
                     )
                     OutlinedTextField(
                         value = body,
                         onValueChange = { body = it },
-                        label = { Text("Content") },
+                        label = { Text("Isi") },
                         minLines = 4,
                         maxLines = 8,
                         textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily)
@@ -273,10 +391,10 @@ fun FileManagerPanel(viewModel: ToolkitViewModel) {
                 TextButton(onClick = {
                     viewModel.createFile(name, body)
                     showNewFileDialog = false
-                }) { Text("Save") }
+                }) { Text("Simpan") }
             },
             dismissButton = {
-                TextButton(onClick = { showNewFileDialog = false }) { Text("Cancel") }
+                TextButton(onClick = { showNewFileDialog = false }) { Text("Batal") }
             }
         )
     }
@@ -290,7 +408,7 @@ fun FileManagerPanel(viewModel: ToolkitViewModel) {
                 OutlinedTextField(
                     value = newName,
                     onValueChange = { newName = it },
-                    label = { Text("New Name") },
+                    label = { Text("Nama Baru") },
                     singleLine = true
                 )
             },
@@ -298,10 +416,10 @@ fun FileManagerPanel(viewModel: ToolkitViewModel) {
                 TextButton(onClick = {
                     viewModel.renameFileItem(target.path, newName)
                     renameTarget = null
-                }) { Text("Rename") }
+                }) { Text("Simpan") }
             },
             dismissButton = {
-                TextButton(onClick = { renameTarget = null }) { Text("Cancel") }
+                TextButton(onClick = { renameTarget = null }) { Text("Batal") }
             }
         )
     }
@@ -309,59 +427,36 @@ fun FileManagerPanel(viewModel: ToolkitViewModel) {
     deleteTarget?.let { target ->
         AlertDialog(
             onDismissRequest = { deleteTarget = null },
-            title = { Text("Delete ${target.name}?") },
-            text = { Text("This permanently deletes the selected item from the workspace.") },
+            title = { Text("Hapus ${target.name}?") },
+            text = { Text("Item ini akan dihapus permanen dari penyimpanan.") },
             confirmButton = {
                 TextButton(onClick = {
                     viewModel.deleteFileItem(target.path)
                     deleteTarget = null
-                }) { Text("Delete") }
+                }) { Text("Hapus") }
             },
             dismissButton = {
-                TextButton(onClick = { deleteTarget = null }) { Text("Cancel") }
+                TextButton(onClick = { deleteTarget = null }) { Text("Batal") }
             }
         )
     }
 
     inspected?.let { details ->
-        var editableText by remember(details.item.path, details.textPreview) {
-            mutableStateOf(details.textPreview ?: "")
-        }
-        AlertDialog(
-            onDismissRequest = { viewModel.closeFileInspection() },
-            title = { Text(details.item.name) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    KeyValueRow("Size", formatBytes(details.item.sizeBytes), true)
-                    KeyValueRow("SHA-256", details.sha256.take(32) + "...", true)
-                    KeyValueRow("MD5", details.md5, true)
-                    if (details.isEditableText) {
-                        OutlinedTextField(
-                            value = editableText,
-                            onValueChange = { editableText = it },
-                            label = { Text("Content") },
-                            minLines = 6,
-                            maxLines = 10,
-                            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    } else {
-                        Text(
-                            "Binary or large file (${formatBytes(details.item.sizeBytes)}). Checksums computed above.",
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                    }
-                }
+        CodeEditorDialog(
+            details = details,
+            onDismiss = { viewModel.closeFileInspection() },
+            onSave = { content -> viewModel.saveInspectedFile(details.item.path, content) },
+            onRunInTermux = { path ->
+                val res = viewModel.runScriptInTermux(path)
+                viewModel.emitToast(res.message)
             },
-            confirmButton = {
-                if (details.isEditableText) {
-                    TextButton(onClick = {
-                        viewModel.saveInspectedFile(details.item.path, editableText)
-                    }) { Text("Save Changes") }
-                }
+            onRunInJsRunner = { code ->
+                viewModel.closeFileInspection()
+                onOpenJsRunner(code)
             },
-            dismissButton = {
-                TextButton(onClick = { viewModel.closeFileInspection() }) { Text("Close") }
+            onPreviewHtmlInBrowser = { fileUrl ->
+                viewModel.closeFileInspection()
+                onOpenBrowserUrl(fileUrl)
             }
         )
     }

@@ -18,8 +18,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Alarm
+import androidx.compose.material.icons.rounded.Android
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.BugReport
+import androidx.compose.material.icons.rounded.Calculate
+import androidx.compose.material.icons.rounded.Chat
+import androidx.compose.material.icons.rounded.CloudDownload
+import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.FolderOpen
@@ -27,12 +33,18 @@ import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Http
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Lan
+import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.NetworkPing
 import androidx.compose.material.icons.rounded.PhoneAndroid
+import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Radar
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.School
 import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Sensors
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.FilledTonalIconButton
@@ -59,6 +71,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.engine.security.CheckStatus
+import com.example.ui.MiniPcTab
 import com.example.ui.SecurityToolTab
 import com.example.ui.ToolkitViewModel
 import com.example.ui.WorkspaceTab
@@ -85,19 +98,64 @@ fun DashboardScreen(
     viewModel: ToolkitViewModel,
     onOpenTerminal: () -> Unit,
     onOpenSecurityTool: (SecurityToolTab) -> Unit,
+    onOpenMiniPcTool: (MiniPcTab) -> Unit,
     onOpenWorkspaceTab: (WorkspaceTab) -> Unit
 ) {
     val deviceAudit by viewModel.deviceAudit.collectAsStateWithLifecycle()
+    val battery by viewModel.batteryTelemetry.collectAsStateWithLifecycle()
     val networkInfo by viewModel.networkInfo.collectAsStateWithLifecycle()
     val wifiResult by viewModel.wifiResult.collectAsStateWithLifecycle()
     val linuxStatus by viewModel.linuxEnvStatus.collectAsStateWithLifecycle()
     val scanHistory by viewModel.scanHistory.collectAsStateWithLifecycle()
     val sessions by viewModel.sessions.collectAsStateWithLifecycle()
+    val serverState by viewModel.miniServerState.collectAsStateWithLifecycle()
     val cyber = LocalCyberColors.current
+
+    val miniPcModules = listOf(
+        QuickModuleItem("Mini Browser", "WebView asli + SSL", Icons.Rounded.Language, MaterialTheme.colorScheme.primary, "dash_browser") {
+            onOpenMiniPcTool(MiniPcTab.BROWSER)
+        },
+        QuickModuleItem("JS / Termux", "WebView JS & Python", Icons.Rounded.Code, cyber.success, "dash_runners") {
+            onOpenMiniPcTool(MiniPcTab.RUNNERS)
+        },
+        QuickModuleItem("Git Clone", "JGit repo publik", Icons.Rounded.CloudDownload, cyber.violet, "dash_git") {
+            onOpenMiniPcTool(MiniPcTab.GIT)
+        },
+        QuickModuleItem("Calc / Crypto", "Math, Hash, Base64", Icons.Rounded.Calculate, cyber.warning, "dash_calc_crypto") {
+            onOpenMiniPcTool(MiniPcTab.CALC_CRYPTO)
+        },
+        QuickModuleItem("Cam / GPS / Sensor", "Hardware real-time", Icons.Rounded.Sensors, cyber.danger, "dash_hardware") {
+            onOpenMiniPcTool(MiniPcTab.HARDWARE)
+        },
+        QuickModuleItem("HTTP Server", if (serverState.isRunning) "ON :${serverState.port}" else "Port 8080 ServerSocket", Icons.Rounded.Dns, cyber.success, "dash_server") {
+            onOpenMiniPcTool(MiniPcTab.SERVER)
+        },
+        QuickModuleItem("Socket Chat", "TCP / HttpURLConn", Icons.Rounded.Chat, MaterialTheme.colorScheme.primary, "dash_socket") {
+            onOpenMiniPcTool(MiniPcTab.SOCKET)
+        },
+        QuickModuleItem("Media Player", "Audio & Video lokal", Icons.Rounded.MusicNote, cyber.violet, "dash_media") {
+            onOpenMiniPcTool(MiniPcTab.MEDIA)
+        },
+        QuickModuleItem("Gallery", "Zoom gambar lokal", Icons.Rounded.PhotoLibrary, cyber.warning, "dash_gallery") {
+            onOpenMiniPcTool(MiniPcTab.GALLERY)
+        },
+        QuickModuleItem("Alarms / Notif", "AlarmManager asli", Icons.Rounded.Alarm, cyber.danger, "dash_alarms") {
+            onOpenMiniPcTool(MiniPcTab.ALARMS)
+        },
+        QuickModuleItem("Install APK", "Installer Android", Icons.Rounded.Android, cyber.success, "dash_apk") {
+            onOpenMiniPcTool(MiniPcTab.APK)
+        },
+        QuickModuleItem("Notes / SQLite", "CRUD DB lokal", Icons.Rounded.Storage, MaterialTheme.colorScheme.primary, "dash_notes") {
+            onOpenWorkspaceTab(WorkspaceTab.NOTES)
+        }
+    )
 
     val securityModules = listOf(
         QuickModuleItem("Device Audit", "OS, SELinux & patch", Icons.Rounded.PhoneAndroid, MaterialTheme.colorScheme.primary, "dash_device_audit") {
             onOpenSecurityTool(SecurityToolTab.DEVICE)
+        },
+        QuickModuleItem("Net Lab", "Ping, IP, HTTP, DL", Icons.Rounded.NetworkPing, cyber.success, "dash_netlab") {
+            onOpenSecurityTool(SecurityToolTab.NET_LAB)
         },
         QuickModuleItem("Network Info", "IP, DNS, routes & VPN", Icons.Rounded.Lan, cyber.success, "dash_network_info") {
             onOpenSecurityTool(SecurityToolTab.NETWORK)
@@ -126,7 +184,7 @@ fun DashboardScreen(
         QuickModuleItem("Interactive Shell", "${sessions.size} active session(s)", Icons.Rounded.Terminal, cyber.success, "dash_terminal") {
             onOpenTerminal()
         },
-        QuickModuleItem("File Manager", "Workspace & hashes", Icons.Rounded.FolderOpen, MaterialTheme.colorScheme.primary, "dash_files") {
+        QuickModuleItem("File & Code Editor", "Copy, Zip/Unzip, Edit", Icons.Rounded.FolderOpen, MaterialTheme.colorScheme.primary, "dash_files") {
             onOpenWorkspaceTab(WorkspaceTab.FILES)
         },
         QuickModuleItem("Reports & Export", "${scanHistory.size} saved record(s)", Icons.Rounded.Description, cyber.violet, "dash_reports") {
@@ -203,7 +261,7 @@ fun DashboardScreen(
                                     color = Color.White
                                 )
                                 Text(
-                                    text = "Authorized Device & Network Security Suite",
+                                    text = "Mini Computer & Authorized Security Suite",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = Color(0xFFCBD5E1)
                                 )
@@ -218,18 +276,24 @@ fun DashboardScreen(
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             val score = deviceAudit?.securityScore ?: 0
                             StatusBadge(
-                                label = "HOST SCORE $score/100",
+                                label = "SCORE $score/100",
                                 status = when {
                                     score >= 80 -> CheckStatus.PASS
                                     score >= 60 -> CheckStatus.WARN
                                     else -> CheckStatus.INFO
                                 }
                             )
+                            battery?.let { b ->
+                                StatusBadge(
+                                    label = "BAT ${b.levelPercent}%",
+                                    status = if (b.levelPercent >= 25) CheckStatus.PASS else CheckStatus.WARN
+                                )
+                            }
                             StatusBadge(
                                 label = networkInfo?.transportType?.uppercase(Locale.US) ?: "PROBING",
                                 status = if (networkInfo?.isConnected == true) CheckStatus.PASS else CheckStatus.WARN
@@ -259,8 +323,24 @@ fun DashboardScreen(
                         modifier = Modifier.weight(1f)
                     )
                     TelemetryMiniTile(
+                        label = "RAM Free / Total",
+                        value = deviceAudit?.let { "${it.availableRamMb}/${it.totalRamMb} MB" } ?: "Reading...",
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    TelemetryMiniTile(
                         label = "Local IPv4",
                         value = networkInfo?.ipv4Addresses?.firstOrNull()?.substringBefore("/") ?: "Offline",
+                        modifier = Modifier.weight(1f)
+                    )
+                    TelemetryMiniTile(
+                        label = "Linux Shell",
+                        value = linuxStatus?.let { "${it.availableBinaries.size} binaries ready" } ?: "Initializing",
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -275,19 +355,39 @@ fun DashboardScreen(
                         modifier = Modifier.weight(1f)
                     )
                     TelemetryMiniTile(
-                        label = "Linux Shell",
-                        value = linuxStatus?.let { "${it.availableBinaries.size} binaries ready" } ?: "Initializing",
+                        label = "Battery / Temp",
+                        value = battery?.let { "${it.levelPercent}% • ${it.temperatureCelsius}°C" } ?: "Checking...",
                         modifier = Modifier.weight(1f)
                     )
                 }
             }
         }
 
+        // Mini PC Modules Grid
+        item {
+            CyberSectionHeader(
+                title = "Mini Computer Tools",
+                subtitle = "Browser, JS/Termux, Git, Server 8080, Socket Chat, Hardware & Media"
+            )
+        }
+        items(miniPcModules.chunked(2).size) { rowIdx ->
+            val pair = miniPcModules.chunked(2)[rowIdx]
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                pair.forEach { item ->
+                    ModuleActionCard(item = item, modifier = Modifier.weight(1f))
+                }
+                if (pair.size == 1) Spacer(Modifier.weight(1f))
+            }
+        }
+
         // Security Engine Grid
         item {
             CyberSectionHeader(
-                title = "Security Engine (Tahap 2 & 3)",
-                subtitle = "Real device, network, DNS, port, TLS, Wi-Fi & APK auditing"
+                title = "Security Engine & Net Lab",
+                subtitle = "Real device, network, ping, HTTP, DNS, port, TLS, Wi-Fi & APK auditing"
             )
         }
         items(securityModules.chunked(2).size) { rowIdx ->

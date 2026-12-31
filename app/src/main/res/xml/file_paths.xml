@@ -2,4 +2,7 @@
 <paths>
     <files-path name="workspace_files" path="." />
     <cache-path name="exported_reports" path="reports/" />
+    <cache-path name="cache_root" path="." />
+    <external-files-path name="ext_files" path="." />
+    <external-path name="downloads_dir" path="Download/" />
 </paths>

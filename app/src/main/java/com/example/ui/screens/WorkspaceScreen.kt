@@ -14,6 +14,7 @@ import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.School
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -30,13 +31,16 @@ import com.example.ui.WorkspaceTab
 import com.example.ui.screens.workspace.DiagnosticsPanel
 import com.example.ui.screens.workspace.FileManagerPanel
 import com.example.ui.screens.workspace.LearningCenterPanel
+import com.example.ui.screens.workspace.NotesAndDbPanel
 import com.example.ui.screens.workspace.ReportsAndHistoryPanel
 import com.example.ui.screens.workspace.SettingsPanel
 
 @Composable
 fun WorkspaceScreen(
     viewModel: ToolkitViewModel,
-    onRunCommandInTerminal: (String) -> Unit
+    onRunCommandInTerminal: (String) -> Unit,
+    onOpenBrowserUrl: (String) -> Unit = {},
+    onOpenJsRunner: (String) -> Unit = {}
 ) {
     val selectedTab by viewModel.selectedWorkspaceTab.collectAsStateWithLifecycle()
 
@@ -51,6 +55,7 @@ fun WorkspaceScreen(
             WorkspaceTab.entries.forEach { tab ->
                 val icon = when (tab) {
                     WorkspaceTab.FILES -> Icons.Rounded.FolderOpen
+                    WorkspaceTab.NOTES -> Icons.Rounded.Storage
                     WorkspaceTab.REPORTS -> Icons.Rounded.Description
                     WorkspaceTab.LEARN -> Icons.Rounded.School
                     WorkspaceTab.LOGS -> Icons.Rounded.BugReport
@@ -72,7 +77,15 @@ fun WorkspaceScreen(
         }
 
         when (selectedTab) {
-            WorkspaceTab.FILES -> FileManagerPanel(viewModel)
+            WorkspaceTab.FILES -> FileManagerPanel(
+                viewModel = viewModel,
+                onOpenBrowserUrl = onOpenBrowserUrl,
+                onOpenJsRunner = onOpenJsRunner
+            )
+            WorkspaceTab.NOTES -> NotesAndDbPanel(
+                viewModel = viewModel,
+                onRunCommandInTerminal = onRunCommandInTerminal
+            )
             WorkspaceTab.REPORTS -> ReportsAndHistoryPanel(viewModel)
             WorkspaceTab.LEARN -> LearningCenterPanel(onRunCommandInTerminal = onRunCommandInTerminal)
             WorkspaceTab.LOGS -> DiagnosticsPanel(viewModel)

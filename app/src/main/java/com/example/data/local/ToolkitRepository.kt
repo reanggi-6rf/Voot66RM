@@ -14,6 +14,9 @@ class ToolkitRepository(private val database: ToolkitDatabase) {
     val commandHistory: Flow<List<CommandHistoryEntity>> = database.commandHistoryDao().observeAll()
     val scanHistory: Flow<List<ScanRecordEntity>> = database.scanRecordDao().observeAll()
     val diagnosticLogs: Flow<List<DiagnosticLogEntity>> = database.diagnosticLogDao().observeAll()
+    val notes: Flow<List<NoteEntity>> = database.noteDao().observeAll()
+    val favoriteCommands: Flow<List<FavoriteCommandEntity>> = database.favoriteCommandDao().observeAll()
+    val scheduledAlarms: Flow<List<ScheduledAlarmEntity>> = database.scheduledAlarmDao().observeAll()
 
     suspend fun recordCommand(
         sessionName: String,
@@ -31,6 +34,10 @@ class ToolkitRepository(private val database: ToolkitDatabase) {
                 durationMs = durationMs
             )
         )
+    }
+
+    suspend fun updateCommandHistory(entry: CommandHistoryEntity) {
+        database.commandHistoryDao().update(entry)
     }
 
     suspend fun deleteCommandHistory(id: Long) {
@@ -67,6 +74,65 @@ class ToolkitRepository(private val database: ToolkitDatabase) {
 
     suspend fun clearScanHistory() {
         database.scanRecordDao().clearAll()
+    }
+
+    // Notes CRUD
+    suspend fun addNote(title: String, content: String, category: String): Long {
+        return database.noteDao().insert(
+            NoteEntity(
+                title = title.trim().ifBlank { "Untitled Note" },
+                content = content,
+                category = category.trim().ifBlank { "General" },
+                updatedAt = System.currentTimeMillis()
+            )
+        )
+    }
+
+    suspend fun updateNote(note: NoteEntity) {
+        database.noteDao().update(note.copy(updatedAt = System.currentTimeMillis()))
+    }
+
+    suspend fun deleteNote(id: Long) {
+        database.noteDao().deleteById(id)
+    }
+
+    // Favorite Commands CRUD
+    suspend fun addFavoriteCommand(label: String, command: String, description: String): Long {
+        return database.favoriteCommandDao().insert(
+            FavoriteCommandEntity(
+                label = label.trim().ifBlank { command.take(24) },
+                command = command.trim(),
+                description = description.trim()
+            )
+        )
+    }
+
+    suspend fun updateFavoriteCommand(cmd: FavoriteCommandEntity) {
+        database.favoriteCommandDao().update(cmd)
+    }
+
+    suspend fun deleteFavoriteCommand(id: Long) {
+        database.favoriteCommandDao().deleteById(id)
+    }
+
+    // Scheduled Alarms CRUD
+    suspend fun insertAlarm(title: String, message: String, triggerAtMillis: Long): Long {
+        return database.scheduledAlarmDao().insert(
+            ScheduledAlarmEntity(
+                title = title,
+                message = message,
+                triggerAtMillis = triggerAtMillis,
+                isActive = true
+            )
+        )
+    }
+
+    suspend fun setAlarmActive(id: Long, active: Boolean) {
+        database.scheduledAlarmDao().setActive(id, active)
+    }
+
+    suspend fun deleteAlarm(id: Long) {
+        database.scheduledAlarmDao().deleteById(id)
     }
 
     fun logInfo(tag: String, message: String) {

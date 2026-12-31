@@ -35,3 +35,31 @@ data class DiagnosticLogEntity(
     val stackTrace: String? = null,
     val timestamp: Long = System.currentTimeMillis()
 )
+
+@Entity(tableName = "notes")
+data class NoteEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val title: String,
+    val content: String,
+    val category: String = "General",
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "favorite_commands")
+data class FavoriteCommandEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val label: String,
+    val command: String,
+    val description: String = "",
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "scheduled_alarms")
+data class ScheduledAlarmEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val title: String,
+    val message: String,
+    val triggerAtMillis: Long,
+    val isActive: Boolean = true,
+    val createdAt: Long = System.currentTimeMillis()
+)

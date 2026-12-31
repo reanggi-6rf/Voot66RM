@@ -14,6 +14,7 @@ import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Http
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Lan
+import androidx.compose.material.icons.rounded.NetworkPing
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Radar
 import androidx.compose.material.icons.rounded.Wifi
@@ -34,6 +35,7 @@ import com.example.ui.screens.security.AppSecurityPanel
 import com.example.ui.screens.security.DeviceAuditPanel
 import com.example.ui.screens.security.DnsLookupPanel
 import com.example.ui.screens.security.LanScannerPanel
+import com.example.ui.screens.security.NetLabPanel
 import com.example.ui.screens.security.NetworkInfoPanel
 import com.example.ui.screens.security.PortCheckerPanel
 import com.example.ui.screens.security.UrlSecurityPanel
@@ -55,6 +57,7 @@ fun SecurityHubScreen(viewModel: ToolkitViewModel) {
                 val icon = when (tab) {
                     SecurityToolTab.DEVICE -> Icons.Rounded.PhoneAndroid
                     SecurityToolTab.NETWORK -> Icons.Rounded.Lan
+                    SecurityToolTab.NET_LAB -> Icons.Rounded.NetworkPing
                     SecurityToolTab.DNS -> Icons.Rounded.Dns
                     SecurityToolTab.PORTS -> Icons.Rounded.Hub
                     SecurityToolTab.URL -> Icons.Rounded.Http
@@ -80,6 +83,7 @@ fun SecurityHubScreen(viewModel: ToolkitViewModel) {
         when (selectedTab) {
             SecurityToolTab.DEVICE -> DeviceAuditPanel(viewModel)
             SecurityToolTab.NETWORK -> NetworkInfoPanel(viewModel)
+            SecurityToolTab.NET_LAB -> NetLabPanel(viewModel)
             SecurityToolTab.DNS -> DnsLookupPanel(viewModel)
             SecurityToolTab.PORTS -> PortCheckerPanel(viewModel)
             SecurityToolTab.URL -> UrlSecurityPanel(viewModel)

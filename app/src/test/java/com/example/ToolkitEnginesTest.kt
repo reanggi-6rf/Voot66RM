@@ -17,6 +17,10 @@ import com.example.engine.report.ReportFormat
 import com.example.engine.security.AppSecurityAnalyzer
 import com.example.engine.security.DeviceSecurityAuditor
 import com.example.engine.security.PortCheckerEngine
+import com.example.engine.server.MiniHttpServer
+import com.example.engine.tools.MathAndCryptoEngine
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.last
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -27,8 +31,11 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.io.File
+import java.net.HttpURLConnection
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.net.URL
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -61,7 +68,7 @@ class ToolkitEnginesTest {
     }
 
     @Test
-    fun `workspace file manager creates, hashes, renames, and deletes files`() = runBlocking {
+    fun `workspace file manager creates, copies, zips, unzips, hashes, renames, and deletes`() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val repo = ToolkitRepository(ToolkitDatabase.getInstance(context))
         val fm = WorkspaceFileManager(context, repo)
@@ -75,12 +82,91 @@ class ToolkitEnginesTest {
         assertEquals("hacker-toolkit", inspected.textPreview)
         assertEquals(64, inspected.sha256.length)
 
+        // Copy
+        val copied = fm.copyItem(created.absolutePath, dirPath).getOrThrow()
+        assertTrue(copied.exists() && copied.readText() == "hacker-toolkit")
+
+        // Zip & Unzip
+        val zipFile = fm.zipItem(created.absolutePath).getOrThrow()
+        assertTrue(zipFile.exists() && zipFile.length() > 0)
+        val extractDir = fm.unzipFile(zipFile.absolutePath, "$dirPath/extracted").getOrThrow()
+        val extractedFile = File(extractDir, "sample.txt")
+        assertTrue(extractedFile.exists() && extractedFile.readText() == "hacker-toolkit")
+
+        // Rename & Delete
         assertTrue(fm.renameItem(created.absolutePath, "renamed.txt").isSuccess)
         val listed = fm.listDirectory(dirPath)
         assertTrue(listed.any { it.name == "renamed.txt" })
 
         assertTrue(fm.deleteItem(dirPath).isSuccess)
-        assertFalse(created.parentFile?.exists() == true)
+        assertFalse(File(dirPath).exists())
+    }
+
+    @Test
+    fun `math calculator, converters, hashes, base64, and SecureRandom work`() {
+        val calc = MathAndCryptoEngine.evaluateExpression("(125 * 4) + sqrt(144)").getOrThrow()
+        assertEquals(512.0, calc, 0.0001)
+        assertTrue(MathAndCryptoEngine.evaluateExpression("10 / 0").isFailure)
+
+        val kmToM = MathAndCryptoEngine.convertUnit(2.5, MathAndCryptoEngine.UnitCategory.LENGTH, "km", "m")
+        assertEquals(2500.0, kmToM, 0.0001)
+
+        val cToF = MathAndCryptoEngine.convertTemperature(100.0, "C", "F")
+        assertEquals(212.0, cToF, 0.0001)
+
+        assertEquals("900150983cd24fb0d6963f7d28e17f72", MathAndCryptoEngine.computeHash("abc", "MD5"))
+        assertEquals("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", MathAndCryptoEngine.computeHash("abc", "SHA-256"))
+
+        val enc = MathAndCryptoEngine.base64Encode("HackerToolkit-2026")
+        assertEquals("HackerToolkit-2026", MathAndCryptoEngine.base64Decode(enc).getOrThrow())
+
+        val pw = MathAndCryptoEngine.generatePassword(24, true, true, true, true)
+        assertEquals(24, pw.length)
+    }
+
+    @Test
+    fun `SQLite room database supports notes and favorite commands CRUD`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val repo = ToolkitRepository(ToolkitDatabase.getInstance(context))
+
+        val noteId = repo.addNote("Lab Note", "Checked port 8080", "Audit")
+        val allNotes = repo.notes.first()
+        assertTrue(allNotes.any { it.id == noteId && it.title == "Lab Note" })
+
+        val note = allNotes.first { it.id == noteId }
+        repo.updateNote(note.copy(title = "Updated Note"))
+        assertTrue(repo.notes.first().any { it.id == noteId && it.title == "Updated Note" })
+
+        repo.deleteNote(noteId)
+        assertFalse(repo.notes.first().any { it.id == noteId })
+
+        val favId = repo.addFavoriteCommand("Sys Info", "uname -a", "Print kernel")
+        assertTrue(repo.favoriteCommands.first().any { it.id == favId && it.command == "uname -a" })
+        repo.deleteFavoriteCommand(favId)
+    }
+
+    @Test
+    fun `mini http server serves real HTML over localhost`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val repo = ToolkitRepository(ToolkitDatabase.getInstance(context))
+        val fm = WorkspaceFileManager(context, repo)
+        val server = MiniHttpServer(context, repo)
+
+        val port = ServerSocket(0).use { it.localPort }
+        server.start(port, fm.wwwDir)
+        delay(400)
+        try {
+            val conn = URL("http://127.0.0.1:$port/").openConnection() as HttpURLConnection
+            conn.connectTimeout = 2000
+            conn.readTimeout = 2000
+            val code = conn.responseCode
+            val body = conn.inputStream.bufferedReader().use { it.readText() }
+            conn.disconnect()
+            assertEquals(200, code)
+            assertTrue(body.contains("HackerToolkit HTTP Server"))
+        } finally {
+            server.stop()
+        }
     }
 
     @Test
@@ -129,7 +215,7 @@ class ToolkitEnginesTest {
     }
 
     @Test
-    fun `navigation across all primary tabs renders cleanly`() {
+    fun `navigation across all 5 primary tabs renders cleanly`() {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("nav_dashboard").assertIsDisplayed()
 
@@ -142,6 +228,12 @@ class ToolkitEnginesTest {
         composeRule.onNodeWithTag("security_tab_ports").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("port_host_input").performScrollTo().assertIsDisplayed()
+
+        composeRule.onNodeWithTag("nav_minipc").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("minipc_tab_calc_crypto").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("calc_eval_button").performScrollTo().assertIsDisplayed()
 
         composeRule.onNodeWithTag("nav_workspace").performClick()
         composeRule.waitForIdle()

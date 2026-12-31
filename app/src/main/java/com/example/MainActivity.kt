@@ -16,10 +16,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.FolderCopy
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.Dashboard
 import androidx.compose.material.icons.rounded.FolderCopy
 import androidx.compose.material.icons.rounded.Security
@@ -56,9 +58,12 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.di.AppContainer
+import com.example.ui.MiniPcTab
 import com.example.ui.ToolkitViewModel
+import com.example.ui.WorkspaceTab
 import com.example.ui.navigation.Routes
 import com.example.ui.screens.DashboardScreen
+import com.example.ui.screens.MiniPcHubScreen
 import com.example.ui.screens.SecurityHubScreen
 import com.example.ui.screens.TerminalScreen
 import com.example.ui.screens.WorkspaceScreen
@@ -132,6 +137,13 @@ fun HackerToolkitApp(viewModel: ToolkitViewModel) {
                 testTag = "nav_security"
             ),
             NavDestination(
+                route = Routes.MINIPC,
+                label = "Mini PC",
+                selectedIcon = Icons.Rounded.Computer,
+                unselectedIcon = Icons.Outlined.Computer,
+                testTag = "nav_minipc"
+            ),
+            NavDestination(
                 route = Routes.WORKSPACE,
                 label = "Workspace",
                 selectedIcon = Icons.Rounded.FolderCopy,
@@ -154,7 +166,8 @@ fun HackerToolkitApp(viewModel: ToolkitViewModel) {
     val title = when (currentRoute) {
         Routes.TERMINAL -> "Terminal & Linux Shell"
         Routes.SECURITY -> "Security Engine"
-        Routes.WORKSPACE -> "Workspace & Reports"
+        Routes.MINIPC -> "Mini Computer"
+        Routes.WORKSPACE -> "Workspace & Database"
         else -> "Hacker Toolkit"
     }
 
@@ -257,6 +270,10 @@ fun HackerToolkitApp(viewModel: ToolkitViewModel) {
                                     viewModel.selectSecurityTab(tab)
                                     navigateTo(Routes.SECURITY)
                                 },
+                                onOpenMiniPcTool = { tab ->
+                                    viewModel.selectMiniPcTab(tab)
+                                    navigateTo(Routes.MINIPC)
+                                },
                                 onOpenWorkspaceTab = { tab ->
                                     viewModel.selectWorkspaceTab(tab)
                                     navigateTo(Routes.WORKSPACE)
@@ -269,12 +286,32 @@ fun HackerToolkitApp(viewModel: ToolkitViewModel) {
                         composable(Routes.SECURITY) {
                             SecurityHubScreen(viewModel = viewModel)
                         }
+                        composable(Routes.MINIPC) {
+                            MiniPcHubScreen(
+                                viewModel = viewModel,
+                                onOpenFolderInFiles = { path ->
+                                    viewModel.navigateToDirectory(path)
+                                    viewModel.selectWorkspaceTab(WorkspaceTab.FILES)
+                                    navigateTo(Routes.WORKSPACE)
+                                }
+                            )
+                        }
                         composable(Routes.WORKSPACE) {
                             WorkspaceScreen(
                                 viewModel = viewModel,
                                 onRunCommandInTerminal = { cmd ->
                                     navigateTo(Routes.TERMINAL)
                                     viewModel.executeTerminalCommand(cmd)
+                                },
+                                onOpenBrowserUrl = { url ->
+                                    viewModel.queueBrowserUrl(url)
+                                    viewModel.selectMiniPcTab(MiniPcTab.BROWSER)
+                                    navigateTo(Routes.MINIPC)
+                                },
+                                onOpenJsRunner = { code ->
+                                    viewModel.queueJsCode(code)
+                                    viewModel.selectMiniPcTab(MiniPcTab.RUNNERS)
+                                    navigateTo(Routes.MINIPC)
                                 }
                             )
                         }

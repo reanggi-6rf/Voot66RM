@@ -256,7 +256,8 @@ fun TerminalScreen(
 
         Spacer(Modifier.height(8.dp))
 
-        // Quick Command Chips
+        // Quick Command & Favorite Commands Chips
+        val favorites by viewModel.favoriteCommands.collectAsStateWithLifecycle()
         val quickCmds = listOf("help", "tools", "uname -a", "id", "ls -la", "sysinfo", "netinfo", "dns example.com")
         Row(
             modifier = Modifier
@@ -264,6 +265,32 @@ fun TerminalScreen(
                 .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            AssistChip(
+                onClick = {
+                    val toRun = commandInput.trim().ifBlank { "uname -a" }
+                    val res = viewModel.runInTermuxBash(toRun)
+                    viewModel.emitToast(res.message)
+                },
+                label = {
+                    Text(
+                        text = "Termux",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.secondary
+                    )
+                }
+            )
+            favorites.forEach { fav ->
+                AssistChip(
+                    onClick = { viewModel.executeTerminalCommand(fav.command) },
+                    label = {
+                        Text(
+                            text = "★ ${fav.label}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                )
+            }
             quickCmds.forEach { q ->
                 AssistChip(
                     onClick = { viewModel.executeTerminalCommand(q) },
